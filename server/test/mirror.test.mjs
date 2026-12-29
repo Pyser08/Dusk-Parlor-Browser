@@ -11,6 +11,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { writeFileSync } from 'node:fs';
 import { startMirror } from '../src/mirror-server.mjs';
+import { startRelay } from '../../relay/relay.mjs';
+import { ask, farPhone } from './phone.mjs';
 import { launchChrome } from '../src/chrome.mjs';
 import { CDP, openPage } from '../src/cdp.mjs';
 
@@ -178,7 +180,7 @@ const makePng = (w, h, ...extra) => {
 };
 const PICS = { '/pic.png': makePng(400, 600), '/anim.png': makePng(400, 600, chunk('acTL', Buffer.alloc(8))), '/huge.png': makePng(1200, 1800) };
 const BIG_CSS = '.a{color:red}\n'.repeat(2000);
-let fixture, mirror, phone, phoneCdp, tab;
+let fixture, relay, mirror, phone, phoneCdp, tab;
 
 const evalOn = async (expr) => {
   const r = await tab.send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true });
@@ -268,7 +270,8 @@ before(async () => {
     sock.pipe(sock);
   });
   await new Promise((r) => fixture.listen(0, '127.0.0.1', r));
-  mirror = await startMirror({ target: `http://127.0.0.1:${fixture.address().port}/`, port: 0, host: '127.0.0.1', find: false, dusk: { url: `http://127.0.0.1:${fixture.address().port}/dusk.js` } });
+  relay = await startRelay({ port: 0, host: '127.0.0.1' });
+  mirror = await startMirror({ target: `http://127.0.0.1:${fixture.address().port}/`, port: 0, host: '127.0.0.1', find: false, relay: `ws://127.0.0.1:${relay.port}`, dusk: { url: `http://127.0.0.1:${fixture.address().port}/dusk.js` } });
   phone = await launchChrome();
   phoneCdp = await CDP.connect(phone.wsUrl);
   tab = await openPage(phoneCdp);
@@ -289,6 +292,7 @@ after(async () => {
   phoneCdp?.close();
   await phone?.close();
   await mirror?.close();
+  await relay?.close();
   fixture?.close();
 });
 
@@ -631,7 +635,7 @@ test('8자리 코드로 한 번만 연결되고, 틀리면 잠깐 막히고, 연
   const c = await loginCookie();
   const made = await (await send('pair/new', {}, { cookie: c })).json();
   assert.match(made.code, /^[2-9A-HJ-NP-Z]{8}$/);
-  assert.match(made.url, new RegExp(`/__parlor/pair#${made.code}\\.[\\w-]{22}$`));
+  assert.match(made.url, new RegExp(`/__parlor/pair#${made.code}\\.[\\w-]{22}\\.ws:127\\.0\\.0\\.1:\\d+$`));
   assert.match(made.svg, /^<svg/);
   assert.equal((await send('pair', { code: 'ZZZZZZZZ' })).status, 401);
   assert.equal((await send('pair', { code: made.code })).status, 429);
@@ -652,6 +656,30 @@ test('8자리 코드로 한 번만 연결되고, 틀리면 잠깐 막히고, 연
   assert.equal((await fetch(base + '/__parlor/stream', { headers: mine })).status, 401);
 });
 
+test('집 밖에서도 QR 하나로 연결하고 화면을 받음', async () => {
+  await new Promise((r) => setTimeout(r, 1100)); // 앞 시험에서 코드를 틀려 잠깐 막혀 있다
+  const c = await loginCookie();
+  const made = await (await fetch(`http://127.0.0.1:${mirror.port}/__parlor/pair/new`, { method: 'POST', headers: { cookie: c } })).json();
+  const [, code, pin, at] = made.url.match(/#(.{8})\.([\w-]{22})\.(.+)$/);
+  const p = await farPhone(at.replace('ws:', 'ws://'), pin); // 폰은 QR에 든 것만 안다
+  try {
+    const body = JSON.stringify({ code, app: 1, name: '밖의 폰' });
+    const r = await ask(await p.secure(), `POST /__parlor/pair HTTP/1.0\r\ncontent-type: application/json\r\ncontent-length: ${body.length + 6}\r\n\r\n${body}`);
+    assert.equal(r.status, 200);
+    const got = JSON.parse(r.body);
+    assert.equal(got.pin, pin); assert.equal(got.far, `ws://127.0.0.1:${relay.port}`);
+    const w = await ask(await p.secure(), `GET /__parlor/where HTTP/1.0\r\ncookie: parlor_session=${got.key}\r\n\r\n`);
+    assert.equal(JSON.parse(w.body).id, got.id);
+    assert.equal((await ask(await p.secure(), 'GET /__parlor/where HTTP/1.0\r\n\r\n')).status, 401); // 연결하지 않은 기기
+    const s = await p.secure(); let seen = '';
+    s.on('data', (d) => { seen += d; }); s.write(`GET /__parlor/stream HTTP/1.1\r\nhost: x\r\ncookie: parlor_session=${got.key}\r\n\r\n`);
+    for (let i = 0; i < 100 && !seen.includes('"op":"snap"'); i++) await new Promise((r2) => setTimeout(r2, 50));
+    assert.match(seen, /"op":"snap"/);
+  } finally { p.close(); }
+  await tab.send('Page.reload');
+  await waitFor(`!!document.querySelector('#b')`);
+});
+
 test('같은 포트에서 암호화 연결을 받고, 인증서 지문이 QR의 것과 같음', async () => {
   const c = await loginCookie();
   const { url } = await (await fetch(`http://127.0.0.1:${mirror.port}/__parlor/pair/new`, { method: 'POST', headers: { cookie: c } })).json();
@@ -663,7 +691,7 @@ test('같은 포트에서 암호화 연결을 받고, 인증서 지문이 QR의 
     rq.on('error', no);
   });
   assert.match(got.b, /mirror\.js/);
-  assert.equal(got.pin, url.split('.').pop());
+  assert.equal(got.pin, url.match(/#.{8}\.([\w-]{22})/)[1]);
 });
 
 test('QR 그림: 크기와 찾기 무늬가 맞고, 너무 긴 글은 거절', () => {

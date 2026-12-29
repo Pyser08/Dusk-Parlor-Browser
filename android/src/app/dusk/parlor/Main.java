@@ -145,9 +145,9 @@ public final class Main extends Activity {
     FrameLayout f = new FrameLayout(this); f.setBackgroundColor(Color.BLACK);
     TextView say = text("", 17, FG, true); say.setGravity(Gravity.CENTER); say.setPadding(dp(24), dp(16), dp(24), dp(16));
     Scan s = new Scan(this, t -> {
-      Matcher m = Pattern.compile("^(https?)://([^/]+)/__parlor/pair#([0-9A-Za-z]{8})(?:\\.([\\w-]{22}))?$").matcher(t.trim());
+      Matcher m = Pattern.compile("^(https?)://([^/]+)/__parlor/pair#([0-9A-Za-z]{8})(?:\\.([\\w-]{22}))?(?:\\.([\\w.:/-]+))?$").matcher(t.trim());
       if (!m.matches()) { say.setText("Dusk Parlor의 QR이 아니에요"); return false; }
-      join(m.group(1).equals("https") ? "https://" + m.group(2) : m.group(2), m.group(4), m.group(3).toUpperCase(Locale.ROOT)); return true;
+      join(m.group(1).equals("https") ? "https://" + m.group(2) : m.group(2), m.group(4), m.group(3).toUpperCase(Locale.ROOT), m.group(5) == null ? "" : m.group(5).startsWith("ws:") ? "ws://" + m.group(5).substring(3) : "wss://" + m.group(5)); return true;
     }, () -> code("카메라를 열지 못했어요. 코드를 넣어 주세요."));
     f.addView(s, new FrameLayout.LayoutParams(-1, -1));
     int w = dp(248); GradientDrawable g = new GradientDrawable(); g.setCornerRadius(dp(36)); g.setStroke(dp(4), KEY); View frame = new View(this); frame.setBackground(g); f.addView(frame, new FrameLayout.LayoutParams(w, w, Gravity.CENTER));
@@ -182,20 +182,23 @@ public final class Main extends Activity {
       String code = e.getText().toString().toUpperCase(Locale.ROOT);
       if (code.length() != 8) { err.setTextColor(RED); err.setText("코드는 8자리예요"); return; }
       String a = addr.getText().toString().trim().replaceAll("/.*$", "");
-      if (pick[0] != null) join(pick[0].optString("route"), pick[0].optString("pin"), code);
-      else if (addr.getText().toString().trim().startsWith("https://")) join(addr.getText().toString().trim().replaceAll("^(https://[^/]+).*$", "$1"), null, code);
-      else if (addr.getText().toString().trim().startsWith("http://")) join(addr.getText().toString().trim().substring(7).replaceAll("/.*$", ""), null, code);
-      else if (a.contains(".") && a.contains(":")) join(a, null, code);
+      if (pick[0] != null) join(pick[0].optString("route"), pick[0].optString("pin"), code, null);
+      else if (!Where.RELAY.isEmpty()) join(null, null, code, null);
+      else if (addr.getText().toString().trim().startsWith("https://")) join(addr.getText().toString().trim().replaceAll("^(https://[^/]+).*$", "$1"), null, code, null);
+      else if (addr.getText().toString().trim().startsWith("http://")) join(addr.getText().toString().trim().substring(7).replaceAll("/.*$", ""), null, code, null);
+      else if (a.contains(".") && a.contains(":")) join(a, null, code, null);
       else { err.setTextColor(RED); err.setText("서버 주소를 포트까지 넣어 주세요"); }
     };
     c.addView(button("연결하기", true, go), row(24));
     e.setImeOptions(EditorInfo.IME_ACTION_GO); e.setOnEditorActionListener((v, k, ev) -> { go.run(); return true; });
     Runnable[] look = new Runnable[1]; int mine = turn;
     look[0] = () -> {
-      where.removeAllViews(); where.addView(text("같은 와이파이에서 서버를 찾는 중", 15, SOFT, false));
+      boolean show = Where.RELAY.isEmpty() || !why.isEmpty(); // 보통은 코드만 넣으면 된다. 안 됐을 때만 서버를 고르게 한다
+      where.removeAllViews(); if (show) where.addView(text("같은 와이파이에서 서버를 찾는 중", 15, SOFT, false));
       Net.POOL.execute(() -> { List<JSONObject> l = Net.find(1500, null); runOnUiThread(() -> {
         if (turn != mine) return;
-        where.removeAllViews(); pick[0] = l.isEmpty() ? null : l.get(0);
+        where.removeAllViews(); pick[0] = l.isEmpty() || !show && l.size() > 1 ? null : l.get(0);
+        if (!show || l.isEmpty() && !Where.RELAY.isEmpty()) return;
         if (l.isEmpty()) { where.addView(text("서버를 찾지 못했어요. 주소를 넣어 주세요.", 15, SOFT, false)); if (addr.getParent() != null) ((ViewGroup) addr.getParent()).removeView(addr); where.addView(addr, row(8)); where.addView(button("다시 찾기", false, look[0]), row(12)); return; }
         where.addView(text(l.size() == 1 ? "연결할 서버" : "연결할 서버를 골라 주세요", 15, SOFT, false));
         List<TextView> all = new ArrayList<>();
@@ -210,21 +213,34 @@ public final class Main extends Activity {
     e.requestFocus(); e.postDelayed(() -> { if (turn == mine) ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).showSoftInput(e, 0); }, 250);
   }
 
-  private void join(String base, String pin, String code) {
+  /** base는 집 안 주소나 도메인(없으면 null), far는 QR에 든 중계. 코드만 넣었으면 far가 null이고, 중계에 그 코드의 서버를 물어본다 */
+  private void join(String base, String pin, String code, String far) {
     wait("연결하는 중"); int mine = turn;
-    String name = Settings();
+    String name = Settings(); boolean near = near();
     Net.POOL.execute(() -> {
-      String bad = null; JSONObject s = null;
+      String bad = null; JSONObject s = null; String to = base, key = pin, over = far == null ? "" : far;
       try {
-        s = Net.pair(base, pin, code, name);
+        if (far == null && !Where.RELAY.isEmpty()) try {
+          JSONObject f = Far.find(Where.RELAY, code);
+          if (f != null) { over = Where.RELAY; if (!f.getString("pin").equals(key)) { key = f.getString("pin"); to = null; } }
+        } catch (IOException ignored) {} // 중계에 못 닿아도 같은 와이파이면 이어질 수 있다
+        if (to == null && over.isEmpty()) throw new Net.Refused(401);
+        if (key != null && (to == null || !to.startsWith("https://"))) { to = Net.seek(to == null ? new ArrayList<>() : Collections.singletonList(to), key, over, near, 3000); if (to == null) throw new IOException("닿지 못함"); }
+        s = Net.pair(to, key, code, name);
         List<String> lan = list(s.optJSONArray("lan")), w = list(s.optJSONArray("web"));
-        if (base.startsWith("https://")) { if (!w.contains(base)) w.add(0, base); } else { lan.remove(base); lan.add(0, base); }
+        if (to.startsWith("https://")) { if (!w.contains(to)) w.add(0, to); } else if (!to.startsWith("far:")) { lan.remove(to); lan.add(0, to); }
         s.put("lan", new JSONArray(lan)).put("web", new JSONArray(w));
+        if (s.optString("far").isEmpty()) s.put("far", over);
       } catch (Net.Refused e) { bad = e.code == 429 ? "잠깐 쉬었다가 다시 해 주세요." : e.code == 401 ? "코드가 맞지 않거나 시간이 지났어요. 새 코드를 받아 주세요." : "서버가 받아 주지 않았어요(" + e.code + ")."; }
-      catch (Exception e) { bad = String.valueOf(e).contains("지문") ? "QR을 만든 서버와 다른 서버가 답했어요. 연결하지 않았어요." : "서버에 닿지 못했어요. 폰과 컴퓨터가 같은 와이파이에 있는지 확인해 주세요."; }
+      catch (Exception e) { bad = String.valueOf(e).contains("지문") ? "QR을 만든 서버와 다른 서버가 답했어요. 연결하지 않았어요." : over.isEmpty() ? "서버에 닿지 못했어요. 폰과 컴퓨터가 같은 와이파이에 있는지 확인해 주세요." : "서버에 닿지 못했어요. 폰이 인터넷에 이어져 있고 컴퓨터가 켜져 있는지 확인해 주세요."; }
       String b = bad; JSONObject got = s;
       runOnUiThread(() -> { if (turn != mine) return; if (b != null) code(b); else { keep(got); open(got); } });
     });
+  }
+  /** 집 안 길을 찾아볼 만한 망인지. 모바일 데이터뿐이면 찾지 않고 바로 중계로 간다 */
+  private boolean near() {
+    ConnectivityManager cm = getSystemService(ConnectivityManager.class); NetworkCapabilities c = cm.getNetworkCapabilities(cm.getActiveNetwork());
+    return c == null || !c.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) || c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
   }
   private String Settings() { String n = android.provider.Settings.Global.getString(getContentResolver(), "device_name"); return n == null || n.isEmpty() ? Build.MANUFACTURER + " " + Build.MODEL : n; }
 
@@ -240,8 +256,9 @@ public final class Main extends Activity {
   private void open(JSONObject s) {
     leave(); now = s; box.edit().putString("last", s.optString("id")).apply();
     wait(s.optString("name")); int mine = turn;
+    boolean near = near();
     Net.POOL.execute(() -> {
-      String good = Net.seek(s.optString("id"), list(s.optJSONArray("lan")), s.optString("pin"), 2500);
+      String good = Net.seek(list(s.optJSONArray("lan")), s.optString("pin"), s.optString("far"), near, 2500);
       runOnUiThread(() -> { if (turn == mine) enter(s, good); });
     });
   }
@@ -249,16 +266,30 @@ public final class Main extends Activity {
   private void enter(JSONObject s, String good) {
     List<String> w = list(s.optJSONArray("web"));
     try {
-      if (good != null) { moved(s, good); tunnel = new Net.Tunnel(s.optInt("local"), s.optString("id"), s.optString("pin"), list(s.optJSONArray("lan")), good, r -> runOnUiThread(() -> moved(s, r))); origin = "http://127.0.0.1:" + tunnel.door.getLocalPort(); }
+      if (good != null) { moved(s, good); tunnel = new Net.Tunnel(s.optInt("local"), s.optString("pin"), list(s.optJSONArray("lan")), s.optString("far"), this::near, good, r -> runOnUiThread(() -> moved(s, r))); origin = "http://127.0.0.1:" + tunnel.door.getLocalPort(); }
       else if (!w.isEmpty()) origin = w.get(0);
       else { fail(); return; }
       web(s);
+      if (good != null) root.postDelayed(() -> { if (now == s && tunnel != null) Net.POOL.execute(() -> refresh(s, good)); }, 5000);
     } catch (IOException e) { fail(); }
+  }
+  /** 서버가 지금 쓰는 주소들을 적어 둔다. 집 주소나 중계가 바뀌어도 다음에 그냥 들어가게 한다 */
+  private void refresh(JSONObject s, String route) {
+    try {
+      JSONObject w = Net.where(route, s.optString("pin"), s.optString("key"));
+      runOnUiThread(() -> {
+        if (byId(s.optString("id")) == null) return;
+        List<String> lan = list(w.optJSONArray("lan")); for (String r : list(s.optJSONArray("lan"))) if (!lan.contains(r) && lan.size() < 8) lan.add(r);
+        put(s, "lan", new JSONArray(lan)); put(s, "far", w.optString("far")); put(s, "name", w.optString("name", s.optString("name")));
+        for (String u : list(w.optJSONArray("web"))) { List<String> old = list(s.optJSONArray("web")); if (!old.contains(u)) { old.add(u); put(s, "web", new JSONArray(old)); } }
+        keep(s);
+      });
+    } catch (IOException | JSONException ignored) {}
   }
   /** 컴퓨터의 주소가 바뀌었으면 적어 두어 다음부터 바로 들어가게 한다 */
   private void moved(JSONObject s, String route) {
     List<String> lan = list(s.optJSONArray("lan"));
-    if (lan.contains(route) || byId(s.optString("id")) == null) return;
+    if (route.startsWith("far:") || lan.contains(route) || byId(s.optString("id")) == null) return;
     lan.add(0, route); while (lan.size() > 8) lan.remove(8);
     put(s, "lan", new JSONArray(lan)); keep(s);
   }
@@ -266,7 +297,7 @@ public final class Main extends Activity {
   private void fail() {
     JSONObject s = now;
     LinearLayout c = sheet("fail", "서버를\n기다리고 있어요", false); int mine = turn;
-    c.addView(text("컴퓨터가 켜져 있고 폰과 같은 와이파이에 있으면 저절로 들어가요.", 17, SOFT, false), row(16));
+    c.addView(text(s.optString("far").isEmpty() ? "컴퓨터가 켜져 있고 폰과 같은 와이파이에 있으면 저절로 들어가요." : "컴퓨터가 켜지고 인터넷에 이어지면 저절로 들어가요.", 17, SOFT, false), row(16));
     LinearLayout m = column(); m.setGravity(Gravity.CENTER); ProgressBar p = new ProgressBar(this); p.setIndeterminateTintList(ColorStateList.valueOf(KEY)); m.addView(p, new LinearLayout.LayoutParams(dp(40), dp(40)));
     c.addView(m, new LinearLayout.LayoutParams(-1, 0, 1));
     c.addView(button("서버 목록", false, this::home), row(12));
@@ -275,8 +306,9 @@ public final class Main extends Activity {
   private void retry(JSONObject s, int mine) {
     root.postDelayed(() -> {
       if (turn != mine || !front) return; // 앱이 뒤에 있을 때는 쉬고, 앞으로 오면 onStart가 다시 연다
+      boolean near = near();
       Net.POOL.execute(() -> {
-        String good = Net.seek(s.optString("id"), list(s.optJSONArray("lan")), s.optString("pin"), 2500);
+        String good = Net.seek(list(s.optJSONArray("lan")), s.optString("pin"), s.optString("far"), near, 2500);
         boolean far = false;
         for (String u : list(s.optJSONArray("web"))) if (good == null && !far) try { HttpURLConnection h = (HttpURLConnection) new URL(u + "/__parlor/pair").openConnection(); h.setConnectTimeout(4000); h.setReadTimeout(4000); far = h.getResponseCode() == 200; h.disconnect(); } catch (IOException ignored) {}
         boolean ok = good != null || far;

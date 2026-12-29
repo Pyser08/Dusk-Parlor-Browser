@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { CDP, openPage, session } from './cdp.mjs';
 import { launchChrome } from './chrome.mjs';
 import { createShrinker } from './images.mjs';
+import { relayAddress, startFar } from './far.mjs';
 import { answerFinders, createCodes, createDevices, identity, lanAddresses } from './pair.mjs';
 import { qrSvg } from './qr.mjs';
 
@@ -528,7 +529,14 @@ export async function startMirror(o) {
   const routes = (req) => {
     const via = String(req?.headers['x-forwarded-host'] || req?.headers.host || '').split(',')[0].trim();
     const web = via && !net.isIP(via.replace(/:\d+$/, '')) && !/^(localhost|\[)/.test(via) && req.headers['x-forwarded-proto'] === 'https' ? [`https://${via}`] : [];
-    return { web, lan: lanAddresses().map((a) => `${a}:${server.address().port}`) };
+    return { web, lan: lanAddresses().map((a) => `${a}:${server.address().port}`), far: far?.url || '' };
+  };
+  // 새 코드. QR에는 집 안 주소, 인증서 지문, 밖에서 만날 중계 주소가 함께 들어간다
+  let far = null;
+  const newCode = (req) => {
+    const c = codes.make(); const r = routes(req);
+    far?.code(c.code, c.ttl);
+    return { ...c, url: `${r.web[0] || `http://${r.lan[0] || `127.0.0.1:${server.address().port}`}`}/__parlor/pair#${c.code}.${me.pin}${far ? '.' + far.url.replace(/^wss:\/\//, '').replace(/^ws:\/\//, 'ws:') : ''}` };
   };
   // 이 컴퓨터에서 코드를 만들 때 쓰는 열쇠(node src/pair-cli.mjs). 파일을 읽을 수 있는 사람만 만들 수 있다
   const localKey = randomBytes(24).toString('base64url');
@@ -656,16 +664,15 @@ export async function startMirror(o) {
         const d = await readJson(req).catch(() => ({}));
         const v = codes.use(d.code);
         if (v !== 'ok') { res.writeHead(v === 'wait' ? 429 : 401).end(); return; }
+        far?.used();
         const key = devices.add(d.name || deviceName(req));
         // 앱은 열쇠를 스스로 간직하고, 브라우저는 쿠키로만 받는다
         json(d.app ? { ...serverInfo(), key, ...routes(req) } : { ok: 1 }, { 'Set-Cookie': cookieOf(key, req) });
         return;
       }
       if (p === '/__parlor/pair/new' && req.method === 'POST' && (loggedIn(req) || req.headers['x-parlor-key'] === localKey)) {
-        const { code, ttl } = codes.make();
-        const r = routes(req);
-        const url = `${r.web[0] || `http://${r.lan[0] || `127.0.0.1:${server.address().port}`}`}/__parlor/pair#${code}.${me.pin}`;
-        json({ code, ttl, url, svg: qrSvg(url), name: serverInfo().name });
+        const c = newCode(req);
+        json({ ...c, svg: qrSvg(c.url), name: serverInfo().name });
         return;
       }
       if (!loggedIn(req)) {
@@ -673,6 +680,7 @@ export async function startMirror(o) {
         else res.writeHead(401, { 'content-type': 'text/plain; charset=utf-8' }).end('로그인이 필요해요');
         return;
       }
+      if (p === '/__parlor/where') { json({ ...serverInfo(), ...routes(req) }); return; } // 앱이 다음에 쓸 주소를 새로 적어 둔다
       if (p === '/__parlor/devices') { json({ list: devices.list(sessionOf(req)) }); return; }
       if (p === '/__parlor/devices/cut' && req.method === 'POST') {
         const key = devices.cut(String((await readJson(req)).id));
@@ -850,19 +858,23 @@ export async function startMirror(o) {
   });
   await new Promise((ok, no) => { server.once('error', no); server.listen(o.port ?? 7300, o.host ?? '0.0.0.0', ok); });
   if (localFile) try { writeFileSync(localFile, JSON.stringify({ port: server.address().port, key: localKey }), { mode: 0o600 }); } catch {}
+  const relay = relayAddress(o.relay);
+  if (relay) far = startFar({ url: relay, me, name: () => serverInfo().name, connect: () => net.connect(server.address().port, /^(0\.0\.0\.0|::)?$/.test(o.host ?? '') ? '127.0.0.1' : o.host) });
   const stopFinders = o.find === false ? () => {} : answerFinders(serverInfo);
-fetch(target).then((r) => r.text()).then((t) => { const k = /<title>([^<]*)/i.exec(t)?.[1] || ''; risuName = /bard/i.test(k) ? 'RisuBard' : /pocket/i.test(k) ? 'PocketRisu' : /risu/i.test(k) ? 'RisuAI' : '리스'; }).catch(() => {});
+  fetch(target).then((r) => r.text()).then((t) => { const k = /<title>([^<]*)/i.exec(t)?.[1] || ''; risuName = /bard/i.test(k) ? 'RisuBard' : /pocket/i.test(k) ? 'PocketRisu' : /risu/i.test(k) ? 'RisuAI' : '리스'; }).catch(() => {});
 
   return {
     port: server.address().port,
     get devices() { return devices.size; },
-    newCode: () => { const c = codes.make(); const r = routes(); return { ...c, url: `http://${r.lan[0] || '127.0.0.1:' + server.address().port}/__parlor/pair#${c.code}.${me.pin}` }; },
+    newCode: () => newCode(),
+    get far() { return far; }, // 중계에 나가 있는 연결(시험용)
     page,
     get sid() { return current?.sid ?? ''; }, // 지금 탭을 쓰는 폰(시험용)
     evaluate: (expr) => evaluate(expr),
     async close() {
       for (const res of clients) res.end();
       stopFinders();
+      far?.close();
       const closed = new Promise((r) => server.close(r));
       for (const s of socks) s.destroy();
       await closed;

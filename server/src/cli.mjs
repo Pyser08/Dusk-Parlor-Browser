@@ -42,6 +42,7 @@ for (;;) {
     await new Promise((r) => setTimeout(r, 60000));
   }
 }
+if (m.far) console.log(`[parlor] 집 밖에서도 들어올 수 있어요(중계 ${m.far.url})`);
 console.log(`[parlor] ${target} 미러 중 → http://<서버>:${m.port}/__parlor/`);
 // 아직 연결한 기기가 없으면 바로 QR을 보여 준다. 나중에는 node src/pair-cli.mjs
 if (!m.devices) show(m.newCode());

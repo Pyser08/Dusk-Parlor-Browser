@@ -34,11 +34,19 @@ final class Net {
 
   /** 지문이 맞는 암호화 연결을 연다. seen[0]에 본 지문을 적는다. */
   static Socket open(String route, String pin, int ms, String[] seen) throws IOException {
+    if (route.startsWith("far:")) { // 중계를 거쳐서. 쓰던 연결이 죽어 있었으면 버리고 한 번 더
+      String url = route.substring(4);
+      try { return secure(Far.dial(url, pin, ms), pin, seen); }
+      catch (SSLException | Far.Asleep e) { throw e; }
+      catch (IOException e) { Far.drop(url, pin, null); return secure(Far.dial(url, pin, ms), pin, seen); }
+    }
     int k = route.lastIndexOf(':');
     Socket raw = new Socket();
+    try { raw.setTcpNoDelay(true); raw.connect(new InetSocketAddress(route.substring(0, k), Integer.parseInt(route.substring(k + 1))), ms); } catch (IOException e) { raw.close(); throw e; }
+    return secure(raw, pin, seen);
+  }
+  private static Socket secure(Socket raw, String pin, String[] seen) throws IOException {
     try {
-      raw.setTcpNoDelay(true);
-      raw.connect(new InetSocketAddress(route.substring(0, k), Integer.parseInt(route.substring(k + 1))), ms);
       raw.setSoTimeout(5000);
       Pin p = new Pin(pin);
       SSLContext c = SSLContext.getInstance("TLS");
@@ -69,20 +77,32 @@ final class Net {
     try (Socket s = open(base, pin, 5000, seen)) {
       s.setSoTimeout(10000);
       OutputStream o = s.getOutputStream();
-      o.write(("POST /__parlor/pair HTTP/1.0\r\nHost: " + base + "\r\nContent-Type: application/json\r\nContent-Length: " + body.length + "\r\n\r\n").getBytes("UTF-8"));
+      o.write(("POST /__parlor/pair HTTP/1.0\r\nHost: dusk-parlor\r\nContent-Type: application/json\r\nContent-Length: " + body.length + "\r\n\r\n").getBytes("UTF-8"));
       o.write(body); o.flush();
-      InputStream in = new BufferedInputStream(s.getInputStream());
-      StringBuilder head = new StringBuilder();
-      while (head.indexOf("\r\n\r\n") < 0) { int c = in.read(); if (c < 0 || head.length() > 16384) throw new IOException("답이 끊겼어요"); head.append((char) c); }
-      int status = Integer.parseInt(head.substring(9, 12));
-      if (status != 200) throw new Refused(status);
-      JSONObject j = read(in);
+      JSONObject j = answer(s);
       j.put("pin", seen[0]); // 방금 실제로 본 지문을 믿고 다음부터 이것만 받는다
       return j;
     }
   }
 
-  /** 같은 와이파이에 있는 서버를 찾는다. only를 주면 그 서버가 답하는 대로 끝낸다. */
+  private static JSONObject answer(Socket s) throws IOException, JSONException {
+    InputStream in = new BufferedInputStream(s.getInputStream());
+    StringBuilder head = new StringBuilder();
+    while (head.indexOf("\r\n\r\n") < 0) { int c = in.read(); if (c < 0 || head.length() > 16384) throw new IOException("답이 끊겼어요"); head.append((char) c); }
+    int status = Integer.parseInt(head.substring(9, 12));
+    if (status != 200) throw new Refused(status);
+    return read(in);
+  }
+  /** 연결된 서버가 지금 쓰는 주소들(집 안, 도메인, 중계)을 물어본다. 다음에 바로 쓰려고 적어 둔다 */
+  static JSONObject where(String route, String pin, String key) throws IOException, JSONException {
+    try (Socket s = open(route, pin, 5000, null)) {
+      s.setSoTimeout(8000);
+      s.getOutputStream().write(("GET /__parlor/where HTTP/1.0\r\nHost: dusk-parlor\r\nCookie: parlor_session=" + key + "\r\n\r\n").getBytes("UTF-8"));
+      return answer(s);
+    }
+  }
+
+  /** 같은 와이파이에 있는 서버를 찾는다. only(이름이나 지문)를 주면 그 서버가 답하는 대로 끝낸다. */
   static List<JSONObject> find(int ms, String only) {
     Map<String, JSONObject> out = new LinkedHashMap<>();
     try (DatagramSocket s = new DatagramSocket()) {
@@ -103,20 +123,27 @@ final class Net {
           if (j.optInt("parlor") != 1) continue;
           j.put("route", p.getAddress().getHostAddress() + ":" + j.getInt("port"));
           if (!out.containsKey(j.getString("id"))) out.put(j.getString("id"), j);
-          if (j.getString("id").equals(only)) return Collections.singletonList(j);
+          if (j.getString("id").equals(only) || j.optString("pin").equals(only)) return Collections.singletonList(j);
         } catch (JSONException ignored) {}
       }
     } catch (IOException ignored) {}
     return only == null ? new ArrayList<>(out.values()) : Collections.emptyList();
   }
-  /** 이 서버에 닿는 주소를 찾는다. 아는 주소를 한꺼번에 두드리고, 컴퓨터의 주소가 바뀌었을 수 있으니 와이파이에서 같은 서버도 함께 찾는다. */
-  static String seek(String id, List<String> routes, String pin, int ms) {
-    ExecutorCompletionService<String> c = new ExecutorCompletionService<>(POOL);
-    List<String> known = new ArrayList<>(routes);
-    for (String r : known) c.submit(() -> { open(r, pin, ms, null).close(); return r; });
-    c.submit(() -> { List<JSONObject> l = find(ms, id); if (l.isEmpty()) throw new IOException(); String r = l.get(0).getString("route"); open(r, pin, ms, null).close(); return r; });
-    long end = System.currentTimeMillis() + ms + 1500;
-    for (int i = 0; i <= known.size(); i++) try {
+  /**
+   * 이 서버에 닿는 길을 찾는다. 아는 주소를 한꺼번에 두드리고, 컴퓨터의 주소가 바뀌었을 수 있으니 와이파이에서 같은 서버도 함께 찾는다.
+   * far(중계)를 주면 그 길도 같이 잇기 시작하되, 집 안 길이 더 빠르므로 잠깐 양보한다. near가 거짓(모바일 데이터)이면 집 안 길은 찾지 않는다.
+   */
+  static String seek(List<String> routes, String pin, String far, boolean near, int ms) {
+    ExecutorCompletionService<String> c = new ExecutorCompletionService<>(POOL); int n = 0; long from = System.nanoTime();
+    if (near) {
+      for (String r : routes) { c.submit(() -> { open(r, pin, ms, null).close(); return r; }); n++; }
+      c.submit(() -> { List<JSONObject> l = find(ms, pin); if (l.isEmpty()) throw new IOException(); String r = l.get(0).getString("route"); open(r, pin, ms, null).close(); return r; }); n++;
+    }
+    if (far != null && !far.isEmpty()) {
+      c.submit(() -> { String r = "far:" + far; open(r, pin, 6000, null).close(); long left = near ? 500 - (System.nanoTime() - from) / 1000000 : 0; if (left > 0) Thread.sleep(left); return r; }); n++;
+    }
+    long end = System.currentTimeMillis() + (far == null || far.isEmpty() ? ms + 1500 : 13000);
+    for (int i = 0; i < n; i++) try {
       Future<String> f = c.poll(Math.max(1, end - System.currentTimeMillis()), TimeUnit.MILLISECONDS);
       if (f == null) return null;
       return f.get();
@@ -126,13 +153,13 @@ final class Net {
 
   /** 폰 안의 통로. 웹 화면은 127.0.0.1만 보고, 여기서 서버까지 암호화해 나른다. 서버 주소가 바뀌어도 웹 화면은 모른다. */
   static final class Tunnel {
-    final ServerSocket door; final String id, pin; final List<String> routes; final java.util.function.Consumer<String> moved;
+    final ServerSocket door; final String pin, far; final List<String> routes; final java.util.function.Consumer<String> moved; final java.util.function.BooleanSupplier near;
     private final Set<Socket> live = Collections.newSetFromMap(new ConcurrentHashMap<>());
     private volatile String good;
 
     /** moved: 전과 다른 주소로 이어졌을 때 알려 준다(다음에 바로 쓰게 적어 둔다) */
-    Tunnel(int port, String id, String pin, List<String> routes, String good, java.util.function.Consumer<String> moved) throws IOException {
-      this.id = id; this.pin = pin; this.routes = new CopyOnWriteArrayList<>(routes); this.good = good; this.moved = moved;
+    Tunnel(int port, String pin, List<String> routes, String far, java.util.function.BooleanSupplier near, String good, java.util.function.Consumer<String> moved) throws IOException {
+      this.pin = pin; this.far = far; this.near = near; this.routes = new CopyOnWriteArrayList<>(routes); this.good = good; this.moved = moved;
       ServerSocket d; InetAddress me = InetAddress.getByName("127.0.0.1");
       try { d = new ServerSocket(port, 50, me); } catch (IOException e) { d = new ServerSocket(0, 50, me); }
       door = d;
@@ -141,9 +168,9 @@ final class Net {
     private Socket up() throws IOException {
       String g = good;
       if (g != null) try { return open(g, pin, 3000, null); } catch (IOException e) { good = null; }
-      g = seek(id, routes, pin, 3000);
+      g = seek(routes, pin, far, near.getAsBoolean(), 3000);
       if (g == null) throw new IOException("서버에 닿지 못했어요");
-      if (!routes.contains(g)) { routes.add(0, g); moved.accept(g); }
+      if (!g.startsWith("far:") && !routes.contains(g)) { routes.add(0, g); moved.accept(g); }
       good = g;
       return open(g, pin, 3000, null);
     }
@@ -165,7 +192,7 @@ final class Net {
     }
     private void shut(Socket... s) { for (Socket x : s) if (x != null) { live.remove(x); try { x.close(); } catch (IOException ignored) {} } }
     /** 와이파이가 바뀌면 죽은 연결을 붙들지 않고 바로 다시 잇게 한다. */
-    void reset() { good = null; for (Socket s : live.toArray(new Socket[0])) shut(s); }
+    void reset() { good = null; Socket[] old = live.toArray(new Socket[0]); POOL.execute(() -> { Far.reset(); for (Socket s : old) shut(s); }); } // 화면 담당 줄에서 닫으면 앱이 꺼진다
     void close() { try { door.close(); } catch (IOException ignored) {} reset(); }
   }
 }

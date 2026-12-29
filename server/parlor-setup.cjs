@@ -6,6 +6,7 @@
 //   4. pm2가 있으면: 리스(또는 Dusk Cellar 실행기) pm2 항목은 그대로 두고 포트만 안쪽으로 옮긴 뒤, 미러를 별도 pm2 'dusk-parlor'로 등록
 //      pm2가 없으면: 리스 폴더에 start_parlor(.command/.bat/.sh) 만들기
 // 옵션: --no-pm2  pm2를 건드리지 않음 · --port 7777 · --risu-port 7778 · --no-dusk  Dusk Atelier 안내·설치 버튼 끄기(--dusk로 다시 켬)
+//       --no-far  집 밖에서 들어오는 길 끄기, 같은 와이파이만 씀(--far로 다시 켬)
 "use strict";
 const fs = require("node:fs");
 const path = require("node:path");
@@ -46,6 +47,8 @@ async function main() {
   conf.chromeBin = chrome;
   if (args.includes("--no-dusk")) conf.dusk = false;
   else if (args.includes("--dusk")) conf.dusk = true;
+  if (args.includes("--no-far")) conf.far = false;
+  else if (args.includes("--far")) conf.far = true;
   fs.writeFileSync(confFile, JSON.stringify(conf, null, 2) + "\n");
 
   const pm2 = args.includes("--no-pm2") ? null : findPm2();
@@ -85,7 +88,7 @@ function registerPm2(pm2, conf, chrome, risuRoot) {
     // 경로에 빈칸이 있으면 pm2가 파일이 아니라 명령어로 여긴다 → 이 폴더에서 본 짧은 이름으로 적는다
     name: "dusk-parlor", script: "src/cli.mjs", cwd: __dirname, interpreter: process.execPath,
     autorestart: true, restart_delay: 3000, max_memory_restart: "3G",
-    env: { PARLOR_TARGET: `http://127.0.0.1:${conf.risuPort}`, PARLOR_PORT: String(conf.port), PARLOR_HOST: "0.0.0.0", CHROME_BIN: chrome, PARLOR_PROFILE: path.join(__dirname, "data", "profile"), PARLOR_DUSK: conf.dusk === false ? "0" : "1" },
+    env: { PARLOR_TARGET: `http://127.0.0.1:${conf.risuPort}`, PARLOR_PORT: String(conf.port), PARLOR_HOST: "0.0.0.0", CHROME_BIN: chrome, PARLOR_PROFILE: path.join(__dirname, "data", "profile"), PARLOR_DUSK: conf.dusk === false ? "0" : "1", PARLOR_RELAY: conf.far === false ? "0" : "" },
   };
   fs.writeFileSync(eco, "// parlor-setup.cjs가 만든 파일. 다시 설치하면 덮어써요.\nmodule.exports = " + JSON.stringify({ apps: [app] }, null, 2) + ";\n");
   if (list.some((p) => p.name === "dusk-parlor")) run(pm2, ["delete", "dusk-parlor"]);

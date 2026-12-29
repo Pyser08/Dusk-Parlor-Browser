@@ -13,6 +13,10 @@ NAME="$(node -p "require('../server/package.json').version" 2>/dev/null || echo 
 OUT=build; rm -rf "$OUT"; mkdir -p "$OUT/cls" "$OUT/gen"
 "$BT/aapt2" compile --dir res -o "$OUT/res.zip"
 "$BT/aapt2" link -o "$OUT/base.apk" -I "$JAR" --manifest AndroidManifest.xml --java "$OUT/gen" --min-sdk-version 26 --target-sdk-version 34 --version-code "$CODE" --version-name "$NAME" ${PARLOR_DEBUG:+--debug-mode} "$OUT/res.zip"
+# 중계 주소는 서버와 같은 파일(server/relay.txt)에서 읽는다
+RELAY="${PARLOR_RELAY-$(grep -v '^#' ../server/relay.txt | tr -d ' \r' | grep -m1 . || true)}"; RELAY="${RELAY%/}"; case "$RELAY" in ""|ws://*|wss://*) ;; *) RELAY="wss://$RELAY" ;; esac
+[[ "$RELAY" =~ ^[A-Za-z0-9.:/_-]*$ ]] || { echo "중계 주소가 이상해요: $RELAY"; exit 1; }
+printf 'package app.dusk.parlor;\nfinal class Where { static final String RELAY = "%s"; }\n' "$RELAY" > "$OUT/gen/Where.java"
 javac -nowarn -encoding UTF-8 -source 8 -target 8 -bootclasspath "$JAR:$BT/core-lambda-stubs.jar" -cp libs/zxing-core-3.5.3.jar -d "$OUT/cls" $(find src "$OUT/gen" -name '*.java') 2>&1 | grep -v "^warning:\|^Note:\|warnings\?$" || true
 [ -f "$OUT/cls/app/dusk/parlor/Main.class" ]
 (cd "$OUT/cls" && jar cf ../app.jar .)
