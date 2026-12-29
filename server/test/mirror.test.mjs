@@ -697,7 +697,7 @@ test('웹소켓(Upgrade) 요청도 리수로 이어 줌', async () => {
   assert.ok(got.endsWith('ping'));
 });
 
-test('다른 폰이 접속하면 이전 폰은 멈추고, "여기서 다시 열기"로 되찾음', async () => {
+test('다른 폰이 접속하면 이전 폰은 멈추고, "여기서 다시 열기"나 앱 다시 켜기로 되찾음', async () => {
   // 두 번째 폰(같은 Chrome의 새 탭)
   const tab2 = await openPage(phoneCdp);
   const { targetId } = tab2;
@@ -730,6 +730,12 @@ test('다른 폰이 접속하면 이전 폰은 멈추고, "여기서 다시 열�
     await wait2(kicked);
     await tap('#b');
     await waitFor(`document.querySelector('#b').textContent === 'count:${n + 2}'`);
+    // 멈춘 폰도 앱을 다시 켜면(화면이 다시 보이면) 누르지 않아도 이어받는다
+    await ev2(`document.dispatchEvent(new Event('visibilitychange'))`);
+    await wait2(`!!document.querySelector('#b') && !(${kicked})`);
+    await waitFor(kicked);
+    await tab.send('Page.reload');
+    await waitFor(`!!document.querySelector('#b') && !(${kicked})`);
   } finally {
     await phoneCdp.send('Target.closeTarget', { targetId }).catch(() => {});
   }
