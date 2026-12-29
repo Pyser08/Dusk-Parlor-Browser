@@ -80,6 +80,12 @@ RisuAI 호환 **혼합형 iOS/iPadOS 앱**. 화면 뼈대는 네이티브(Swift)
   - 남은 것: 작은 아바타에도 큰 그림을 보냄. 보이는 크기에 맞추면 더 줄일 수 있음. `data:` 주소로 박힌 그림은 안 줄임.
 - 압축한 스트림이 Safari 엔진에서 바로 도착하는지: 맥 WKWebView로 확인(늦어진 시간 최대 6ms). iPhone·iPad 실기는 미확인.
 - 우리 화면을 만들 때 알아 둘 것(플러그인 API v3, 세 리스 최신판):
+  - **새 입력창 실험(2026-12-29, 세 리스 모두 됨)**: 폰에서 기존 입력창을 숨기고 우리 입력창의 글을 기존 칸에 넣은 뒤 기존 보내기 단추를 `click()` → 실제 대화에 들어가고 답변도 옴. 서버 코드는 안 고침. 기존 것은 `visibility:hidden`으로 숨겼음(자리는 비어 보임, `display:none`은 안 해 봄).
+  - 우리 입력창을 body 안에 넣었더니 화면이 갱신될 때 지워짐 → 미러 바깥에 둬야 함.
+  - 데이터 읽기: 서버 리스 화면에서 `globalThis.__pluginApis__.getDatabase()`로 캐릭터·대화·메시지를 바로 읽음(세 리스 모두, 플러그인·권한 없이, 메시지 20개쯤에서 0.1~0.5ms). 리스 안쪽 기능이라 판이 바뀌면 없어질 수 있음. 큰 데이터에서는 안 재 봄. 읽기만 하고 쓰지 말 것.
+  - RisuBard는 대화를 열기 전엔 내용이 비어 있음(`_placeholder`) → 연 뒤에 읽어야 함.
+  - 세 리스에 다 있는 이름표: `[data-char-id]`(캐릭터), `.default-chat-screen`, `[data-chat-index]`, `.risu-chat`, `.chattext`, `.button-icon-send`, `.button-icon-edit`, `textarea`. `.button-icon-reroll`은 RisuBard에서, `.button-icon-remove`는 PocketRisu·RisuBard에서 화면에 안 나왔음(다른 메뉴 안에 있는지 확인 필요).
+  - 앱에 Tailscale 넣기: `tailscale/libtailscale`(BSD-3) 안의 `swift/TailscaleKit`. 설명서에 iOS 빌드 있음, 앱스토어 제출용으로 알맞다고 적힘. 처음 한 번 인증 열쇠나 웹 로그인이 필요함. 안드로이드 이야기는 없음. 웹뷰에 붙이는 방법은 확인 안 함.
   - 됨: 플러그인에서 지금 캐릭터·대화 읽기(`getCharacterFromIndex`, `getChatFromIndex`) — 세 리스에서 실제로 읽힘.
   - 막힘: `sendChat`은 모델이 플러그인 모델이면 세 리스 모두 "Sending chat with plugin-based model is currently blocked"로 거절. 우리 화면에서 보내려면 리스 입력창에 넣고 보내기를 눌러야 함.
   - PocketRisu는 데이터 쓰기에 `dbWrite` 권한이 필요하고, 권한을 새로 받은 그 한 번은 쓰기를 거절함.
