@@ -340,6 +340,7 @@ export async function startMirror(o) {
       p = { x: p.x + off.x, y: p.y + off.y };
       rec = parent;
     }
+    if (frames.size > 1) await evaluate(`__parlor.reveal(${p.x}, ${p.y})`).catch(() => {});
     return p;
   }
 

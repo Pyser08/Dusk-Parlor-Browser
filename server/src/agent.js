@@ -347,10 +347,12 @@
   // 서버 화면은 아무도 보지 않으므로 그리지 않는다. 투명(opacity:0)이면 배치·누르기 판정은 그대로 되고
   // Chrome이 흐림·그림자·움직이는 배경 등을 실제로 칠하는 일만 건너뛴다.
   // 문서에 태그를 넣지 않는 방식(adoptedStyleSheets)이라 폰으로는 전해지지 않는다.
+  let paintUntil = 0; // 이때까지는 그린다(reveal)
+  const hide = new CSSStyleSheet();
   if (!window.__parlorPaint) {
-    const hide = new CSSStyleSheet();
     hide.replaceSync('html{opacity:0!important}');
     const noPaint = () => {
+      if (performance.now() < paintUntil) return;
       if (!document.adoptedStyleSheets.includes(hide)) document.adoptedStyleSheets = [...document.adoptedStyleSheets, hide];
     };
     noPaint();
@@ -453,6 +455,17 @@
 
   window.__parlor = {
     snap,
+    // 그리지 않으면 Chrome은 무엇이 플러그인 창(iframe)을 덮고 있는지 몰라서, 창 위에 뜬 확인 창을 눌러도
+    // 뒤의 창에 누르기를 보낸다. 그렇게 겹친 자리를 누를 때만 잠깐 그린다.
+    async reveal(x, y) {
+      const under = document.elementsFromPoint(x, y).findIndex((e) => e.tagName === 'IFRAME');
+      if (under < 1 || window.__parlorPaint) return;
+      const on = performance.now() < paintUntil;
+      paintUntil = performance.now() + 1500;
+      if (on) return;
+      document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s !== hide);
+      await new Promise((ok) => { setTimeout(ok, 400); requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(ok, 50))); });
+    },
     node,
     // 서버가 iframe 요소(DOM.getFrameOwner로 찾은)의 노드 id를 알아내는 데 쓴다.
     idOf,

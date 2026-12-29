@@ -902,6 +902,27 @@ test('Enter로 보내는 입력칸은 보낸 뒤 줄바꿈이 남지 않음', as
   assert.equal(await mirror.evaluate('t.value'), '');
 });
 
+test('플러그인 창 위에 뜬 확인 창(리스의 권한 묻기)이 있으면 뒤의 창 버튼이 눌리지 않음', async () => {
+  await tap('#plugin');
+  await waitFor(`!!${inPlug('#px')}`);
+  await mirror.evaluate(`(() => {
+    const o = document.createElement('div'); o.id = 'ov'; o.style.cssText = 'position:absolute;inset:0;width:100vw;height:100vh;z-index:1100;background:rgba(0,0,0,.5)';
+    o.innerHTML = '<div style="position:absolute;top:60%;left:30%;background:#234;padding:10px"><button id="ovy">YES</button></div>';
+    window.ovn = 0; o.onclick = () => { window.ovn++; }; o.querySelector('button').onclick = (e) => { e.stopPropagation(); o.remove(); };
+    scrollTo(0, 0); document.body.append(o);
+  })()`);
+  await waitFor(`!!document.querySelector('#ovy')`);
+  await new Promise((r) => setTimeout(r, 300));
+  await tapInPlug('#px');
+  await new Promise((r) => setTimeout(r, 700));
+  assert.equal(await mirror.evaluate('window.ovn'), 1, '확인 창 배경이 눌림');
+  assert.equal(await evalOn(`!!document.querySelector('#plug')`), true, '뒤의 창은 그대로');
+  await tap('#ovy');
+  await waitFor(`!document.querySelector('#ov')`);
+  await tapInPlug('#px');
+  await waitFor(`!document.querySelector('#plug')`);
+});
+
 test('플러그인 창의 여러 줄 입력칸에서도 Enter로 줄이 바뀜', async () => {
   await tap('#plugin');
   await waitFor(`!!${inPlug('#pta')}`);
