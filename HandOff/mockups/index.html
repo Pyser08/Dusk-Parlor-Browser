@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>리스 새 화면 견본</title>
+<meta name="claude:search" content="RisuAI, PocketRisu, RisuBard의 새 화면 견본을 글 중심과 메신저 두 방식으로 눌러 보며 비교하는 페이지. 리스마다 고유 기능(오로라 테마와 캐릭터 그림, 채팅별 설정, 저장 칸과 BardWiki)이 들어 있다. 캐릭터와 답변은 지어낸 예시.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Gowun+Batang:wght@400;700&display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+<link rel="stylesheet" href="shell.css"><link rel="stylesheet" href="talk.css">
+</head>
+<body>
+<header class="top"><h1>세 리스, 두 가지 화면</h1><p>글과 메신저는 버튼 자리가 같아요. 캐릭터와 답변은 지어낸 예시예요.</p></header>
+<main>
+  <figure data-k="text"><div class="phone"></div><figcaption><b>글</b> 책처럼 읽어요</figcaption></figure>
+  <figure data-k="msgr"><div class="phone"></div><figcaption><b>메신저</b> 대사가 말풍선으로 나와요</figcaption></figure>
+</main>
+<nav aria-label="견본 고르기"><div class="tabs rs" role="group" aria-label="리스"><i></i><button data-r="ai">RisuAI</button><button data-r="pocket">Pocket</button><button data-r="bard">Bard</button></div><div class="tabs ks" role="group" aria-label="화면"><i></i><button data-k="text">글</button><button data-k="msgr">메신저</button></div></nav>
+<script src="art.js"></script><script src="data.js"></script><script src="sky.js"></script><script src="core.js"></script><script src="talk.js"></script><script src="shell.js"></script>
+</body>
+</html>
