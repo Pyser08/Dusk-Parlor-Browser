@@ -13,7 +13,8 @@ import { CDP, openPage, session } from './cdp.mjs';
 import { launchChrome } from './chrome.mjs';
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
-const AGENT = readFileSync(here('./agent.js'), 'utf8');
+// PARLOR_PAINT=1이면 서버 화면도 그린다(서버 화면을 캡처해 문제를 찾을 때)
+const AGENT = (process.env.PARLOR_PAINT ? 'window.__parlorPaint = 1;\n' : '') + readFileSync(here('./agent.js'), 'utf8');
 const CLIENT_HTML = readFileSync(here('../client/index.html'));
 const CLIENT_JS = readFileSync(here('../client/mirror.js'));
 const LOGIN_HTML = readFileSync(here('../client/login.html'));

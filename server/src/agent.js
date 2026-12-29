@@ -62,15 +62,62 @@
     for (const c of n.childNodes) unsend(c);
   }
 
+  // 리수는 답변이 한 토막 올 때마다 메시지 HTML을 통째로 갈아 끼운다. 그대로 보내면 같은 글을 매번 다시
+  // 보내고 폰도 매번 새로 그린다. 그래서 빠진 노드와 새 노드를 짝지어 id를 물려주고 달라진 곳만 보낸다.
+  // 자기 상태가 있는 요소(입력칸·캔버스·iframe·소리 등)와 폰에 보내지 않는 요소는 짝짓지 않는다.
+  const NO_MORPH = /^(script|noscript|base|link|style|iframe|canvas|video|audio|input|textarea|select|option|object|embed)$/i;
+  function morph(old, n, ops, dirty) {
+    const i = known(old);
+    if (!i || known(n) || old.isConnected || dirty.has(old) || skipped.has(old) || old.nodeType !== n.nodeType) return 0;
+    if (n.nodeType === 1) {
+      if (old.localName !== n.localName || old.namespaceURI !== n.namespaceURI || NO_MORPH.test(n.localName)) return 0;
+      if (n.localName.includes('-') || old.isContentEditable || n.isContentEditable) return 0;
+    }
+    ids.delete(old);
+    ids.set(n, i);
+    byId.set(i, new WeakRef(n));
+    if (n.nodeType === 3) {
+      if (n.data !== old.data) {
+        ops.push(old.data && n.data.startsWith(old.data)
+          ? { op: 'more', i, v: n.data.slice(old.data.length) } : { op: 'text', i, v: n.data });
+      }
+      return i;
+    }
+    if (n.nodeType !== 1) return i;
+    for (const at of n.attributes) {
+      if (!dropAttr(n, at.name) && old.getAttribute(at.name) !== at.value) ops.push({ op: 'attr', i, k: at.name, v: fix(at.value) });
+    }
+    for (const at of old.attributes) {
+      if (!dropAttr(n, at.name) && !n.hasAttribute(at.name)) ops.push({ op: 'attr', i, k: at.name, v: null });
+    }
+    const was = [...old.childNodes].filter(keep);
+    const now = [...n.childNodes].filter(keep);
+    let same = was.length === now.length;
+    const c = now.map((ch, k) => {
+      const have = known(ch);
+      const r = have || (was[k] ? morph(was[k], ch, ops, dirty) : 0);
+      if (!r || have) same = false;
+      return r ? { r } : ser(ch);
+    });
+    if (!same) ops.push({ op: 'kids', p: i, c });
+    return i;
+  }
+
   const mo = new MutationObserver((recs) => {
     const ops = [];
     const dirty = new Set();
     const removed = new Set();
+    const gone = new Map(); // 부모 → 빠진 노드들(순서대로)
     for (const r of recs) {
       const t = r.target;
       if (r.type === 'childList') {
         if (known(t) && !skipped.has(t)) dirty.add(t);
-        for (const n of r.removedNodes) removed.add(n);
+        for (const n of r.removedNodes) {
+          removed.add(n);
+          if (!keep(n)) continue;
+          if (!gone.has(t)) gone.set(t, []);
+          gone.get(t).push(n);
+        }
         continue;
       }
       const ti = known(t);
@@ -87,9 +134,12 @@
     for (const p of dirty) {
       if (!p.isConnected) continue;
       const c = [];
+      const olds = (gone.get(p) || []).filter((n) => !n.isConnected && known(n));
+      let k = 0;
       for (const ch of p.childNodes) {
         if (!keep(ch)) continue;
-        const ci = known(ch);
+        let ci = known(ch);
+        if (!ci && k < olds.length) ci = morph(olds[k++], ch, ops, dirty);
         c.push(ci ? { r: ci } : ser(ch));
       }
       ops.push({ op: 'kids', p: ids.get(p), c });
@@ -250,6 +300,19 @@
       emit([{ op: 'canvas', i, d }]);
     }
   }, 200);
+
+  // 서버 화면은 아무도 보지 않으므로 그리지 않는다. 투명(opacity:0)이면 배치·누르기 판정은 그대로 되고
+  // Chrome이 흐림·그림자·움직이는 배경 등을 실제로 칠하는 일만 건너뛴다.
+  // 문서에 태그를 넣지 않는 방식(adoptedStyleSheets)이라 폰으로는 전해지지 않는다.
+  if (!window.__parlorPaint) {
+    const hide = new CSSStyleSheet();
+    hide.replaceSync('html{opacity:0!important}');
+    const noPaint = () => {
+      if (!document.adoptedStyleSheets.includes(hide)) document.adoptedStyleSheets = [...document.adoptedStyleSheets, hide];
+    };
+    noPaint();
+    setInterval(noPaint, 1000); // 앱이 목록을 통째로 바꿔도 다시 넣는다
+  }
 
   // Chrome 전용 파일 API는 서버 화면에서만 열리므로 막아서, 리수가 input[type=file]·다운로드 링크를 쓰게 한다.
   for (const k of ['showOpenFilePicker', 'showSaveFilePicker', 'showDirectoryPicker']) {

@@ -621,3 +621,60 @@ test('nginx 같은 앞단 서버가 화면 스트림을 모아 두지 않도록 
     ac.abort();
   }
 });
+
+test('서버 화면은 그리지 않되(투명) 폰에는 그 스타일이 가지 않음', async () => {
+  // 바로 앞 시험이 스트림을 가져가 폰이 끊겨 있으므로 새로 연다
+  await tab.send('Page.reload');
+  await waitFor(`!!document.querySelector('#b')`);
+  assert.equal(await mirror.evaluate('getComputedStyle(document.documentElement).opacity'), '0');
+  assert.equal(await evalOn('getComputedStyle(document.documentElement).opacity'), '1');
+  // 앱이 스타일 목록을 통째로 바꿔도 다시 투명해진다
+  await mirror.evaluate('document.adoptedStyleSheets = []');
+  await new Promise((r) => setTimeout(r, 1300));
+  assert.equal(await mirror.evaluate('getComputedStyle(document.documentElement).opacity'), '0');
+});
+
+test('답변이 이어질 때 메시지를 통째로 갈아 끼워도 폰은 같은 노드를 두고 글자만 이어 붙임', async () => {
+  await mirror.evaluate(`(() => { const d = document.createElement('div'); d.id = 'st'; d.innerHTML = '<p class="a">안녕</p>'; document.body.append(d); })()`);
+  await waitFor(`document.querySelector('#st p')?.textContent === '안녕'`);
+  await evalOn(`window.keepP = document.querySelector('#st p'); 1`);
+  await mirror.evaluate(`document.querySelector('#st').innerHTML = '<p class="b">안녕하세요</p><p>둘째</p>'`);
+  await waitFor(`document.querySelector('#st').innerHTML === '<p class="b">안녕하세요</p><p>둘째</p>'`);
+  assert.equal(await evalOn(`document.querySelector('#st p') === window.keepP`), true);
+  // 물려받은 노드를 눌러도 서버의 새 노드가 눌린다
+  await mirror.evaluate(`(() => { const st = document.querySelector('#st'); st.style.cssText = 'position:fixed;left:0;top:0;z-index:99;background:#fff'; st.innerHTML = '<p class="b">누르기</p>'; st.firstChild.onclick = () => { st.firstChild.textContent = '눌림'; }; })()`);
+  await waitFor(`document.querySelector('#st p').textContent === '누르기'`);
+  await tap('#st p');
+  await waitFor(`document.querySelector('#st p').textContent === '눌림'`);
+  await mirror.evaluate(`document.querySelector('#st').remove()`);
+});
+
+test('무작위로 바꾸고 옮기고 되돌려도 폰 화면이 서버와 똑같음', async () => {
+  await mirror.evaluate(`(() => {
+    const d = document.createElement('div'); d.id = 'fz'; document.body.append(d);
+    let s = 7; const R = (n) => (s = (s * 1103515245 + 12345) & 0x7fffffff) % n;
+    const T = ['p', 'div', 'span', 'b', 'svg', 'input', 'ul'];
+    const mk = (z) => { const t = T[R(T.length)]; if (t === 'input') return '<input value="' + R(9) + '">';
+      if (t === 'svg') return '<svg><g><path d="M' + R(9) + ' 0"></path></g></svg>';
+      let h = '<' + t + (R(2) ? ' class="c' + R(4) + '"' : '') + (R(3) ? '' : ' title="t' + R(3) + '"') + '>';
+      for (let k = R(4); k--;) h += z && R(2) ? mk(z - 1) : 'w' + R(20) + ' '; return h + '</' + t + '>'; };
+    const kept = [];
+    const all = () => [d, ...d.querySelectorAll('div,p,ul,span,b')];
+    const pick = () => { const a = all(); return a[R(a.length)]; };
+    window.fz = () => { for (let k = 1 + R(5); k--;) { const n = pick(); switch (R(9)) {
+      case 0: case 1: { let h = ''; for (let j = 1 + R(4); j--;) h += mk(3); (R(2) ? d : n).innerHTML = h; break; }
+      case 2: n.innerHTML = n.innerHTML + 'x'; break;
+      case 3: if (n !== d) { kept.push(n); n.remove(); } break;
+      case 4: if (kept.length) { const x = kept.splice(R(kept.length), 1)[0]; if (!x.contains(n)) n.append(x); } break;
+      case 5: { const m = pick(); if (m !== d && !m.contains(n)) n.prepend(m); break; }
+      case 6: n.setAttribute('class', 'z' + R(5)); break;
+      case 7: { const c = n.cloneNode(true); if (n !== d) { c.setAttribute('title', 'q' + R(5)); n.replaceWith(c); } break; }
+      case 8: { const x = n.firstChild; if (x?.nodeType === 3) x.data += 'y'; const h = n.innerHTML; if (n !== d) n.outerHTML = '<div>' + h + '</div>'; break; }
+    } } };
+  })()`);
+  for (let i = 0; i < 400; i++) {
+    const want = await mirror.evaluate(`(fz(), document.querySelector('#fz').innerHTML)`);
+    await waitFor(`document.querySelector('#fz')?.innerHTML === ${JSON.stringify(want)}`, 3000);
+  }
+  await mirror.evaluate(`document.querySelector('#fz').remove()`);
+});

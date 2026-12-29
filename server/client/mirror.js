@@ -351,13 +351,15 @@
       }
       const n = nodes.get(op.i);
       if (!n) return;
-      if ((op.op === 'text' || op.op === 'attr') && inEditing(n)) { staleEdit = true; return; }
+      if ((op.op === 'text' || op.op === 'more' || op.op === 'attr') && inEditing(n)) { staleEdit = true; return; }
       if (op.op === 'attr') {
         if (n.nodeType !== 1 || !safeAttr(n, op.k)) return;
         if (op.v == null) n.removeAttribute(op.k);
         else try { n.setAttribute(op.k, op.v); } catch {}
       } else if (op.op === 'text') {
         if (n.nodeType === 3 || n.nodeType === 8) n.data = op.v;
+      } else if (op.op === 'more') {
+        if (n.nodeType === 3) n.appendData(op.v); // 뒤에 이어 붙은 글자만
       } else if (op.op === 'val') {
         if ('value' in n) setVal(n, op);
       } else if (op.op === 'scroll') {
