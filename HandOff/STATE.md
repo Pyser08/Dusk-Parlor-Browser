@@ -1,6 +1,8 @@
 # STATE — Dusk Parlor Browser
 
 ## 목표
+> **지금 목표는 [GOALS.md](GOALS.md)를 보세요(2026-12-29).** 아래는 미러 방식으로 바꾸기 전의 처음 구상이에요.
+
 RisuAI 호환 **혼합형 iOS/iPadOS 앱**. 화면 뼈대는 네이티브(Swift), 리수 로직(CBS·프롬프트·정규식)은 리수 원본 코드를 JavaScriptCore에서 실행, 메시지 꾸밈만 작은 웹뷰. 기존 플러그인은 지원 안 함. 목적: 웹뷰 OOM 회피. 라이선스 AGPL-3.0.
 
 ## 지금까지

@@ -39,6 +39,7 @@ PARLOR_TARGET=http://127.0.0.1:6001 npm start
 | PARLOR_PORT / PARLOR_HOST | 7300 / 0.0.0.0 | 미러 서버 주소 |
 | PARLOR_PROFILE | server/.parlor-profile | Chrome 프로필(리수 로그인·저장소 유지) |
 | CHROME_BIN | google-chrome | Chrome 실행 파일 |
+| PARLOR_PAINT | 없음 | 설정 시 서버 Chrome도 화면을 그림(기본은 부하를 줄이려고 안 그림, 화면 캡처로 문제 찾을 때 사용) |
 | PARLOR_DEBUG | 없음 | 설정 시 프레임 연결·클릭·대화상자 진단 로그 출력 |
 
 의존 패키지 없음(Node 22 이상 + Chrome).

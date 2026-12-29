@@ -4,6 +4,8 @@
 
 RisuAI와 그 포크(RisuBard, PocketRisu) 전용 브라우저. 지금은 iOS 뼈대(v0.1.0)만 있어요.
 
+> **지금 개발 방향**: 리스를 서버에서 돌리고 폰에는 화면만 보내는 미러 방식(`server/`)이에요. 대상은 RisuAI·PocketRisu·RisuBard, 목표는 [HandOff/GOALS.md](HandOff/GOALS.md)에 있어요.
+
 ## 지금 들어 있는 것 (iOS)
 - **사이트 목록**: 기본값은 `Resources/sites.json`, 앱 안에서 https 주소를 추가하거나 지울 수 있어요.
 - **허용 목록**: 상단 프레임은 등록한 호스트로만 이동해요. 그 밖의 링크는 Safari로 넘기고, 새 창은 열지 않아요.
