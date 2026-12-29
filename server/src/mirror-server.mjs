@@ -191,7 +191,8 @@ export async function startMirror(o) {
     // 파일 창은 서버 화면에 뜨면 아무도 못 고르므로 가로채서 폰에서 고르게 한다.
     await sess.send('Page.setInterceptFileChooserDialog', { enabled: true }).catch(() => {});
     // 플러그인 iframe은 별도 프로세스(OOPIF)라 자동 연결로 받는다. 에이전트를 심기 전까지 멈춰 둔다.
-    await sess.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
+    // iframe만 받는다. 서비스 워커까지 받으면 멈춘 채 풀리지 않아 공식 RisuAI가 로딩에서 넘어가지 못한다.
+    await sess.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type: 'iframe' }, { exclude: true }] });
     if (parentSess) await sess.send('Runtime.runIfWaitingForDebugger');
   }
 
@@ -265,7 +266,13 @@ export async function startMirror(o) {
   cdp.on((m) => {
     if (m.sessionId || (m.method !== 'Target.targetCreated' && m.method !== 'Target.targetInfoChanged')) return;
     const info = m.params.targetInfo;
-    if (info.type !== 'page' || info.openerId !== page.targetId || openedTabs.has(info.targetId)) return;
+    if (info.type !== 'page' || info.targetId === page.targetId || openedTabs.has(info.targetId)) return;
+    if (!info.openerId && info.url.startsWith('chrome://')) { // Chrome이 스스로 연 안내 탭은 필요 없다
+      openedTabs.add(info.targetId);
+      cdp.send('Target.closeTarget', { targetId: info.targetId }).catch(() => {});
+      return;
+    }
+    if (info.openerId !== page.targetId) return;
     if (!info.url || info.url === 'about:blank') return; // 주소가 정해지면 다시 온다
     openedTabs.add(info.targetId);
     dbg('새 창', info.url);
@@ -278,6 +285,9 @@ export async function startMirror(o) {
   const drag = { data: null, x: 0, y: 0 };
 
   await setupSession(page, null);
+  // 다른 탭이 앞에 와도(Chrome이 스스로 여는 업데이트 안내, 새 창 링크) 리스 탭은 늘 보이는 것으로 둔다.
+  // 뒤로 밀리면 화면 프레임이 멈춰서 창 닫기 같은 전환 효과가 끝나지 않는다.
+  await page.send('Emulation.setFocusEmulationEnabled', { enabled: true });
   await page.send('Input.setInterceptDrags', { enabled: true }).catch(() => {});
   frames.set('top', frames.get('top') || { key: 'top', frameId: topFrameId, sess: page, owner: 0 });
   await page.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
@@ -332,14 +342,18 @@ export async function startMirror(o) {
     } else if (ev.type === 'key') {
       const code = KEYS[ev.key];
       if (!code) return;
+      // 폰의 커서 자리(선택 범위). 서버 칸은 값을 넣을 때마다 커서가 끝으로 가므로 키를 누르기 전에 맞춘다.
+      const [s, e] = [ev.s, ev.e].map((x) => (Number.isInteger(x) && x >= 0 ? x : null));
       if (key !== 'top') {
-        return evaluate(`__parlor.key(${i}, ${JSON.stringify({ key: ev.key, shift: !!ev.shift, ctrl: !!ev.ctrl, alt: !!ev.alt, meta: !!ev.meta })})`, key);
+        return evaluate(`__parlor.key(${i}, ${JSON.stringify({ key: ev.key, shift: !!ev.shift, ctrl: !!ev.ctrl, alt: !!ev.alt, meta: !!ev.meta, s, e })})`, key);
       }
-      if (i) await evaluate(`__parlor.focus(${i})`, key);
+      const native = i && await evaluate(`__parlor.focus(${i}, ${s}, ${e})`, key);
       const modifiers = (ev.alt ? 1 : 0) | (ev.ctrl ? 2 : 0) | (ev.meta ? 4 : 0) | (ev.shift ? 8 : 0);
       const base = { key: ev.key, code: ev.key, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code, modifiers };
-      // rawKeyDown: 문자 입력 없이 키 처리기만 실행(값은 따로 동기화됨)
-      await page.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...base });
+      // rawKeyDown: 문자 입력 없이 키 처리기만 실행(값은 따로 동기화됨).
+      // Enter만은 글자까지 보내야 폼 전송·줄바꿈·버튼 누르기가 일어난다(앱이 막으면 안 일어나는 것도 원래대로).
+      const enter = ev.key === 'Enter' && native && !(modifiers & 7);
+      await page.send('Input.dispatchKeyEvent', { type: enter ? 'keyDown' : 'rawKeyDown', ...base, ...(enter ? { text: '\r', unmodifiedText: '\r' } : {}) });
       await page.send('Input.dispatchKeyEvent', { type: 'keyUp', ...base });
     } else if (ev.type === 'hover') {
       const fx = Number.isFinite(+ev.fx) ? +ev.fx : 'undefined';
@@ -446,7 +460,9 @@ export async function startMirror(o) {
     const h = await fetch(new URL('/api/crypto', target), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ data: typed }) }).catch(() => null);
     if (h && h.ok) password = (await h.text()).trim();
     if (!/^[0-9a-f]{64}$/i.test(password)) password = createHash('sha256').update(typed, 'utf8').digest('hex');
-    const r = await fetch(new URL('/api/login', target), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password }) }).catch(() => null);
+    // 공식 RisuAI는 로그인한 기기의 공개 열쇠(publicKey)를 받아 적어 두며, 없으면 500을 낸다. 미러는 비밀번호만
+    // 확인하면 되므로 열쇠로 쓸 수 없는 이름표를 보낸다(이걸로는 리스에 들어갈 수 없다). 다른 두 리스는 무시한다.
+    const r = await fetch(new URL('/api/login', target), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password, publicKey: { kty: 'dusk-parlor' } }) }).catch(() => null);
     if (!r) return 'error';
     const j = await r.json().catch(() => ({}));
     if (r.ok && j.status === 'success') return 'ok';

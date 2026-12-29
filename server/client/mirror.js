@@ -362,6 +362,8 @@
         if (n.nodeType === 3) n.appendData(op.v); // 뒤에 이어 붙은 글자만
       } else if (op.op === 'val') {
         if ('value' in n) setVal(n, op);
+      } else if (op.op === 'enter') {
+        entered(n, op);
       } else if (op.op === 'scroll') {
         lastScroll.set(n, { x: op.x, y: op.y });
         n.scrollLeft = op.x;
@@ -405,6 +407,15 @@
       post('event', { f: key, type, i, v: n.value, k: !!n.checked });
     }
 
+    // 여러 줄 칸의 Enter: 앱이 가져가는 칸(채팅 보내기 등)인지 서버가 알려 주기 전에는 줄을 먼저 바꿔 보여 준다.
+    const enterTaken = new WeakMap(); // 칸 → { false: 앱이 Enter를 가져감, true: Shift+Enter를 가져감 }
+    let br = null; // 방금 폰에서 먼저 바꾼 줄 { n, was, now, s, e }
+    function entered(n, op) {
+      enterTaken.set(n, { ...enterTaken.get(n), [!!op.h]: op.p });
+      if (op.p && br?.n === n && n.value === br.now) { n.value = br.was; try { n.setSelectionRange(br.s, br.e); } catch {} }
+      br = null;
+    }
+
     const FWD = new Set(['Enter', 'Escape', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
     const NOT_TEXT = /^(checkbox|radio|button|submit|reset|image|file|range|color|hidden)$/i;
     const editable = (t) => t instanceof document.defaultView.Element &&
@@ -443,6 +454,12 @@
       document.addEventListener('compositionend', (e) => { composing = false; if (!sendEdit(e.target)) sendVal(e.target); }, true);
       document.addEventListener('input', (e) => {
         if (composing || e.isComposing) return;
+        if (br && br.n === e.target && br.now === undefined) {
+          // Enter 키로 생긴 줄바꿈은 서버도 같은 자리에서 스스로 하므로 보내지 않는다(보내면 '보내기'로 비운 칸이 다시 찬다)
+          br.now = e.target.value;
+          remember(e.target, br.now);
+          return;
+        }
         if (!sendEdit(e.target)) sendVal(e.target);
       }, true);
       // 편집을 마치면 그동안 미뤄 둔 서버 화면을 다시 받는다.
@@ -531,10 +548,16 @@
       document.addEventListener('keydown', (e) => {
         if (!FWD.has(e.key) || e.isComposing || composing) return;
         const t = e.target;
-        const multiline = t.tagName === 'TEXTAREA';
-        if (e.key === 'Tab' || (e.key === 'Enter' && !(multiline && e.shiftKey))) e.preventDefault();
+        const at = typeof t.selectionStart === 'number' ? { s: t.selectionStart, e: t.selectionEnd } : {};
+        br = null;
+        if (e.key === 'Tab') e.preventDefault();
+        else if (e.key === 'Enter') {
+          const breaks = t.tagName === 'TEXTAREA' && !e.ctrlKey && !e.altKey && !e.metaKey && !enterTaken.get(t)?.[e.shiftKey];
+          if (breaks) br = { n: t, was: t.value, ...at };
+          else e.preventDefault();
+        }
         if ('value' in t) { sendVal(t); posted.delete(t); }
-        post('event', { f: key, type: 'key', i: idOf.get(t) || 0, key: e.key, shift: e.shiftKey, ctrl: e.ctrlKey, alt: e.altKey, meta: e.metaKey });
+        post('event', { f: key, type: 'key', i: idOf.get(t) || 0, key: e.key, shift: e.shiftKey, ctrl: e.ctrlKey, alt: e.altKey, meta: e.metaKey, ...at });
       }, true);
 
       // 드래그: 마우스는 바로, 터치는 꾹 누른(300ms) 뒤 움직이면 드래그. 짧게 밀면 그냥 스크롤.

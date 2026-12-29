@@ -392,6 +392,18 @@
     return n;
   };
 
+  const caret = (n, s, e) => {
+    if (n && s != null) try { n.setSelectionRange(s, e ?? s); } catch {} // 숫자 칸 등은 커서를 못 맞춘다
+  };
+
+  // 여러 줄 칸의 Enter가 줄바꿈인지 '보내기'인지는 앱만 안다. 폰은 일단 줄을 바꿔 보여 주고,
+  // 앱이 막았는지(보내기였는지)를 여기서 알려 주면 되돌리고 다음부터는 바꾸지 않는다.
+  window.addEventListener('keydown', (e) => {
+    const t = e.target;
+    if (e.key !== 'Enter' || t?.tagName !== 'TEXTAREA') return;
+    setTimeout(() => { const i = known(t); if (i) emit([{ op: 'enter', i, h: e.shiftKey, p: e.defaultPrevented }]); });
+  }, true);
+
   window.__parlor = {
     snap,
     node,
@@ -455,16 +467,29 @@
       while (n && typeof n.click !== 'function') n = n.parentElement; // SVG 요소에는 click()이 없다
       n?.click();
     },
-    focus(i) { const n = node(i); n?.focus?.(); return !!n; },
+    // 키를 누르기 전: 그 칸에 포커스와 커서 자리를 맞춘다. 서식 편집기는 커서를 맞출 수 없어 false.
+    focus(i, s, e) {
+      const n = node(i);
+      n?.focus?.();
+      caret(n, s, e);
+      return !!n && !n.isContentEditable;
+    },
     // 플러그인 iframe(별도 프로세스) 안의 키 입력. 헤드리스 Chrome에서 실제 키 이벤트를 OOPIF로
     // 보내면 그 뒤 마우스 입력이 iframe에 닿지 않는 문제가 있어(DESIGN-frames.md) 이벤트를 직접 만든다.
     key(i, k) {
       const n = (i && node(i)) || document.activeElement || document.body;
       n.focus?.();
+      caret(n, k.s, k.e);
       const init = { key: k.key, code: k.key, bubbles: true, cancelable: true, composed: true,
         shiftKey: !!k.shift, ctrlKey: !!k.ctrl, altKey: !!k.alt, metaKey: !!k.meta };
       const go = n.dispatchEvent(new KeyboardEvent('keydown', init));
-      if (go && k.key === 'Enter' && n.tagName === 'INPUT' && n.form) n.form.requestSubmit?.();
+      if (go && k.key === 'Enter' && !k.ctrl && !k.alt && !k.meta) {
+        if (n.tagName === 'INPUT' && n.form) n.form.requestSubmit?.();
+        else if (n.tagName === 'TEXTAREA') {
+          n.setRangeText('\n', n.selectionStart, n.selectionEnd, 'end');
+          n.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertLineBreak' }));
+        } else if (n.tagName === 'BUTTON') n.click();
+      }
       n.dispatchEvent(new KeyboardEvent('keyup', init));
     },
     apply(ev) {

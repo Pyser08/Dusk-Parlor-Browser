@@ -17,7 +17,7 @@ const WAV = Buffer.concat([Buffer.from('RIFF'), Buffer.from([46, 0, 0, 0]), Buff
 
 // 리수 플러그인 v3처럼 샌드박스 srcdoc iframe으로 화면 전체를 덮는 플러그인 창
 const PLUGIN = `<html><head><style>body{margin:0;background:#fff}</style></head><body>
-<button id="pb">p:0</button><input id="pi"><ul id="pl"></ul><button id="pc">ask</button><button id="px">close</button>
+<button id="pb">p:0</button><input id="pi"><ul id="pl"></ul><button id="pc">ask</button><button id="px">close</button><textarea id="pta"></textarea>
 <script>
 window.__pluginRan = 1;
 let k = 0;
@@ -54,6 +54,9 @@ const FIXTURE = `<!doctype html><html class="dark"><head>
 <button id="b">count:0</button>
 <ul id="list"></ul>
 <textarea id="t"></textarea>
+<textarea id="plain"></textarea>
+<form id="fm"><input id="fi"></form><button type="submit" form="fm">확인</button><span id="fo">-</span>
+<button id="sw">sw</button><span id="swout">-</span>
 <img id="img">
 <img id="secure" src="/secure.png">
 <button id="frame">frame</button>
@@ -125,6 +128,14 @@ let pc = 0;
 pad.addEventListener('pointerdown', (e) => { if (e.target === pad) padcount.textContent = 'pad:' + (++pc); });
 let ic = 0;
 icon.onclick = () => { iconcount.textContent = 'icon:' + (++ic); };
+// RisuBard 입력 창처럼 폼으로 받는 입력칸(확인 버튼은 폼 밖에 있음)
+fm.onsubmit = (e) => { e.preventDefault(); fo.textContent = 'sent:' + fi.value; };
+// 공식 RisuAI는 시작할 때 서비스 워커가 등록돼야 넘어간다
+sw.onclick = async () => {
+  const r = await navigator.serviceWorker.register('/sw.js', { scope: '/swscope/' });
+  while (!r.active) await new Promise((ok) => setTimeout(ok, 50));
+  swout.textContent = 'active';
+};
 let n = 0;
 b.onclick = () => { b.textContent = 'count:' + (++n); };
 t.addEventListener('keydown', (e) => {
@@ -155,6 +166,8 @@ const waitFor = async (expr, ms = 8000) => {
   throw new Error('시간 초과: ' + expr);
 };
 const tap = async (sel) => {
+  // 화면 밖이면 보이는 곳까지 내린다
+  if (await evalOn(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); const r = e.getBoundingClientRect(); if (r.top >= 0 && r.bottom <= innerHeight) return false; e.scrollIntoView({ block: 'center' }); return true; })()`)) await new Promise((r) => setTimeout(r, 200));
   const p = await evalOn(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
   for (const type of ['mousePressed', 'mouseReleased']) {
     await tab.send('Input.dispatchMouseEvent', { type, x: p.x, y: p.y, button: 'left', clickCount: 1 });
@@ -182,7 +195,10 @@ before(async () => {
       req.on('data', (c) => { b += c; });
       req.on('end', () => {
         // 리수처럼 해시(SHA-256 hex)한 비밀번호만 받는다
-        const ok = JSON.parse(b || '{}').password === createHash('sha256').update('pw').digest('hex');
+        const d = JSON.parse(b || '{}');
+        const ok = d.password === createHash('sha256').update('pw').digest('hex');
+        // 공식 RisuAI는 비밀번호가 맞아도 기기 열쇠(publicKey)가 없으면 500으로 죽는다
+        if (ok && d.publicKey === undefined) { res.writeHead(500).end(); return; }
         res.writeHead(ok ? 200 : 400, { 'content-type': 'application/json' }).end(JSON.stringify(ok ? { status: 'success' } : { error: 'Password incorrect' }));
       });
       return;
@@ -200,6 +216,8 @@ before(async () => {
       else res.writeHead(401).end();
     } else if (req.url === '/dusk.js') {
       res.writeHead(200, { 'content-type': 'text/javascript' }).end('//@name dusk_atelier');
+    } else if (req.url === '/sw.js') {
+      res.writeHead(200, { 'content-type': 'text/javascript', 'service-worker-allowed': '/' }).end('self.addEventListener("install", () => self.skipWaiting())');
     } else if (req.url === '/beep.wav') {
       res.writeHead(200, { 'content-type': 'audio/wav' }).end(WAV);
     } else if (req.url === '/newpage') {
@@ -228,6 +246,8 @@ before(async () => {
   // 처음엔 리수 비밀번호를 묻는다
   await waitFor(`!!document.querySelector('#pw')`);
   await evalOn(`document.querySelector('#pw').value = 'pw'; document.querySelector('#f').requestSubmit()`);
+  // 로그인이 안 되면 여기서 바로 멈춘다(뒤 시험이 하나씩 시간 초과될 때까지 기다리지 않게)
+  await waitFor(`!!document.querySelector('#b')`, 15000);
 });
 
 after(async () => {
@@ -677,4 +697,76 @@ test('무작위로 바꾸고 옮기고 되돌려도 폰 화면이 서버와 똑�
     await waitFor(`document.querySelector('#fz')?.innerHTML === ${JSON.stringify(want)}`, 3000);
   }
   await mirror.evaluate(`document.querySelector('#fz').remove()`);
+});
+
+test('서비스 워커가 멈추지 않고 등록됨(공식 RisuAI는 등록돼야 시작함)', async () => {
+  await tap('#sw');
+  await waitFor(`document.querySelector('#swout').textContent === 'active'`);
+});
+
+test('서버 Chrome에서 다른 탭이 앞에 와도 리스 화면은 멈추지 않음', async () => {
+  // Chrome이 업데이트 안내 탭을 스스로 열거나 새 창이 열리면 리스 탭이 뒤로 가 프레임이 멈추고,
+  // 창 닫기 같은 전환 효과가 끝나지 않는다.
+  await mirror.page.send('Runtime.evaluate', { expression: `window.__w = window.open('about:blank'); 1`, userGesture: true });
+  await new Promise((r) => setTimeout(r, 500));
+  try {
+    const n = await mirror.evaluate(`new Promise((ok) => { let n = 0, go = true; const f = () => { n++; if (go) requestAnimationFrame(f); }; requestAnimationFrame(f); setTimeout(() => { go = false; ok(n); }, 500); })`);
+    assert.ok(n > 5, '프레임 ' + n);
+    assert.equal(await mirror.evaluate('document.visibilityState'), 'visible');
+  } finally {
+    await mirror.evaluate('window.__w?.close(); 1');
+  }
+});
+
+const press = async (key, code, modifiers = 0) => {
+  const base = { key, code: key, windowsVirtualKeyCode: code, modifiers };
+  await tab.send('Input.dispatchKeyEvent', { type: 'keyDown', ...(key === 'Enter' ? { text: '\r' } : {}), ...base });
+  await tab.send('Input.dispatchKeyEvent', { type: 'keyUp', ...base });
+};
+
+test('폼 입력칸에서 Enter를 누르면 전송됨', async () => {
+  await tap('#fi');
+  await tab.send('Input.insertText', { text: '암호' });
+  await press('Enter', 13);
+  await waitFor(`document.querySelector('#fo').textContent === 'sent:암호'`);
+});
+
+test('여러 줄 입력칸에서 Enter는 커서 자리에 줄을 바꾸고, 이어서 친 글자도 남음', async () => {
+  await tap('#plain');
+  await tab.send('Input.insertText', { text: '가나' });
+  await evalOn(`document.querySelector('#plain').setSelectionRange(1, 1)`);
+  await press('Enter', 13);
+  await tab.send('Input.insertText', { text: '다' });
+  await press('Enter', 13, 8); // Shift+Enter
+  const want = '가\n다\n나';
+  await waitFor(`document.querySelector('#plain').value === ${JSON.stringify(want)}`);
+  const end = Date.now() + 3000;
+  while (Date.now() < end && await mirror.evaluate('plain.value') !== want) await new Promise((r) => setTimeout(r, 30));
+  assert.equal(await mirror.evaluate('plain.value'), want);
+  assert.equal(await evalOn(`document.querySelector('#plain').selectionStart`), 4);
+});
+
+test('Enter로 보내는 입력칸은 보낸 뒤 줄바꿈이 남지 않음', async () => {
+  for (const word of ['하나', '둘']) {
+    await tap('#t');
+    await tab.send('Input.insertText', { text: word });
+    await press('Enter', 13);
+    await waitFor(`[...document.querySelectorAll('#list li')].at(-1)?.textContent === 'msg:${word}'`);
+    await waitFor(`document.querySelector('#t').value === ''`);
+  }
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(await evalOn(`document.querySelector('#t').value`), '');
+  assert.equal(await mirror.evaluate('t.value'), '');
+});
+
+test('플러그인 창의 여러 줄 입력칸에서도 Enter로 줄이 바뀜', async () => {
+  await tap('#plugin');
+  await waitFor(`!!${inPlug('#pta')}`);
+  await tapInPlug('#pta');
+  await tab.send('Input.insertText', { text: '위' });
+  await press('Enter', 13);
+  await tab.send('Input.insertText', { text: '아래' });
+  await waitFor(`${inPlug('#pta')}.value === '위\\n아래'`);
+  await tapInPlug('#px');
+  await waitFor(`!document.querySelector('#plug')`);
 });

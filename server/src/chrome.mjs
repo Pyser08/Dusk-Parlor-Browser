@@ -18,6 +18,10 @@ export async function launchChrome({ bin, userDataDir, extraArgs = [] } = {}) {
     '--mute-audio',
     '--disable-background-timer-throttling',
     '--disable-renderer-backgrounding',
+    // 자동 업데이트·안내를 끈다. 켜 두면 업데이트 안내 탭이 리스 탭을 뒤로 밀고, 업데이트 프로그램이 따로 돈다.
+    '--disable-background-networking',
+    '--disable-component-update',
+    '--simulate-outdated-no-au=Tue, 31 Dec 2099 23:59:59 GMT',
     ...(process.getuid?.() === 0 ? ['--no-sandbox'] : []),
     ...extraArgs,
     'about:blank',
@@ -36,11 +40,13 @@ export async function launchChrome({ bin, userDataDir, extraArgs = [] } = {}) {
     proc.on('error', (e) => { clearTimeout(t); rej(e); });
     proc.on('exit', (c) => { clearTimeout(t); rej(new Error(`Chrome 종료(${c}): ${buf.slice(-400)}`)); });
   });
+  // Chrome이 띄운 다른 프로그램(업데이트 등)이 이 통로를 물려받아 Chrome이 꺼진 뒤에도 붙잡을 수 있다 → 기다리지 않는다
+  proc.stderr.unref?.();
   return {
     proc,
     wsUrl,
     close() {
-      if (proc.exitCode !== null) return Promise.resolve();
+      if (proc.exitCode !== null || proc.signalCode !== null) return Promise.resolve();
       return new Promise((res) => { proc.once('exit', res); proc.kill('SIGTERM'); });
     },
   };
