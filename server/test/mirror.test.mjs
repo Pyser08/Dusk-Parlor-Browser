@@ -152,6 +152,17 @@ const bytes = Uint8Array.from(atob('${PNG}'), (ch) => ch.charCodeAt(0));
 img.src = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
 </script></body></html>`;
 
+// 시험용 PNG: 부드러운 색 변화에 잡티를 조금 섞은 그림. extra는 IHDR 바로 뒤에 넣을 조각
+const crc = (b) => { let c = ~0; for (const x of b) { c ^= x; for (let k = 0; k < 8; k++) c = c & 1 ? (c >>> 1) ^ 0xedb88320 : c >>> 1; } return ~c >>> 0; };
+const chunk = (type, data) => { const b = Buffer.alloc(12 + data.length); b.writeUInt32BE(data.length); b.write(type, 4, 'latin1'); data.copy(b, 8); b.writeUInt32BE(crc(b.subarray(4, 8 + data.length)), 8 + data.length); return b; };
+const makePng = (w, h, ...extra) => {
+  const raw = Buffer.alloc((w * 3 + 1) * h);
+  let r = 7;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { r = (r * 1103515245 + 12345) & 0x7fffffff; const p = y * (w * 3 + 1) + 1 + x * 3; const n = r >> 28; raw[p] = x * 200 / w + n; raw[p + 1] = y * 200 / h + n; raw[p + 2] = 120 + n; }
+  const head = Buffer.alloc(13); head.writeUInt32BE(w); head.writeUInt32BE(h, 4); head[8] = 8; head[9] = 2;
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', head), ...extra, chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+};
+const PICS = { '/pic.png': makePng(400, 600), '/anim.png': makePng(400, 600, chunk('acTL', Buffer.alloc(8))), '/huge.png': makePng(1200, 1800) };
 const BIG_CSS = '.a{color:red}\n'.repeat(2000);
 let fixture, mirror, phone, phoneCdp, tab;
 
@@ -218,6 +229,8 @@ before(async () => {
       else res.writeHead(401).end();
     } else if (req.url === '/dusk.js') {
       res.writeHead(200, { 'content-type': 'text/javascript' }).end('//@name dusk_atelier');
+    } else if (PICS[req.url]) {
+      res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'private, max-age=31536000', etag: '"orig"' }).end(PICS[req.url]);
     } else if (req.url === '/big.css') {
       res.writeHead(200, { 'content-type': 'text/css', 'content-length': BIG_CSS.length }).end(BIG_CSS);
     } else if (req.url === '/sw.js') {
@@ -685,6 +698,43 @@ test('폰으로 가는 화면 내용과 글 파일을 압축해 보내되 바로
   assert.equal(raw.headers['content-encoding'], undefined);
   assert.equal(raw.headers['content-length'], String(BIG_CSS.length));
   raw.destroy();
+});
+
+test('그림은 WebP로 줄여 보내고, 움직이는 그림과 원본을 받는 요청은 그대로 둠', async () => {
+  const cookie = await loginCookie();
+  const get = async (path, headers) => {
+    const r = await new Promise((ok, no) => { http.get({ host: '127.0.0.1', port: mirror.port, path, headers: { cookie, ...headers } }, ok).on('error', no); });
+    const parts = []; for await (const d of r) parts.push(d);
+    return { status: r.statusCode, h: r.headers, body: Buffer.concat(parts) };
+  };
+  const img = { accept: 'image/webp,image/*,*/*;q=0.5', 'sec-fetch-dest': 'image' };
+  const a = await get('/pic.png', img);
+  assert.equal(a.h['content-type'], 'image/webp');
+  assert.ok(a.body.length < PICS['/pic.png'].length / 4, `${PICS['/pic.png'].length} → ${a.body.length}`);
+  assert.equal(a.h['content-length'], String(a.body.length));
+  // 같은 그림을 이미 가진 폰에는 다시 보내지 않는다
+  const again = await get('/pic.png', { ...img, 'if-none-match': a.h.etag });
+  assert.equal(again.status, 304);
+  assert.equal(again.body.length, 0);
+  // 원본 그대로: 움직이는 PNG, 새 탭에서 연 그림, WebP를 모르는 브라우저, 로그인 안 한 요청
+  assert.ok((await get('/anim.png', img)).body.equals(PICS['/anim.png']));
+  assert.ok((await get('/pic.png', { ...img, 'sec-fetch-dest': 'document' })).body.equals(PICS['/pic.png']));
+  assert.ok((await get('/pic.png', { ...img, accept: 'image/png' })).body.equals(PICS['/pic.png']));
+  assert.ok((await get('/pic.png', { ...img, cookie: '' })).body.equals(PICS['/pic.png']));
+});
+
+test('폰 화면보다 큰 그림은 화면에 맞춰 줄이고, 그림 만드는 탭이 리스 화면을 가리지 않음', async () => {
+  await tab.send('Page.reload');
+  await waitFor(`!!document.querySelector('#b')`);
+  await mirror.evaluate(`(() => { const i = new Image(); i.id = 'hg'; i.src = '/huge.png'; i.style.width = '100px'; document.body.append(i); })()`);
+  await waitFor(`document.querySelector('#hg')?.naturalWidth > 0`);
+  // 화면을 가득 덮어도 모자라지 않는 크기까지만 줄인다
+  const [w, need] = await evalOn(`(() => { const d = Math.min(Math.max(devicePixelRatio, 1), 3), s = Math.min(screen.width, screen.height), l = Math.max(screen.width, screen.height); return [document.querySelector('#hg').naturalWidth, Math.round(1200 * Math.min(1, Math.max(s * d / 1200, l * d / 1800)))]; })()`);
+  assert.equal(w, need);
+  assert.ok(w < 1200, `줄어야 시험이 됨: ${w}`);
+  assert.equal(await mirror.evaluate('document.visibilityState'), 'visible');
+  assert.ok(await mirror.evaluate(`new Promise((ok) => { let n = 0; const t = performance.now(); const f = () => { if (++n > 20) ok(performance.now() - t < 2000); else requestAnimationFrame(f); }; f(); })`));
+  await mirror.evaluate(`document.querySelector('#hg').remove()`);
 });
 
 test('서버 화면은 그리지 않되(투명) 폰에는 그 스타일이 가지 않음', async () => {

@@ -685,7 +685,7 @@
   top.wire();
 
   let rz;
-  const sendViewport = () => post('viewport', { w: innerWidth, h: innerHeight });
+  const sendViewport = () => post('viewport', { w: innerWidth, h: innerHeight, sw: screen.width, sh: screen.height, d: devicePixelRatio });
   addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(sendViewport, 150); });
   sendViewport();
 

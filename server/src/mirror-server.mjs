@@ -12,6 +12,7 @@ import { writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { CDP, openPage, session } from './cdp.mjs';
 import { launchChrome } from './chrome.mjs';
+import { createShrinker } from './images.mjs';
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 // PARLOR_PAINT=1이면 서버 화면도 그린다(서버 화면을 캡처해 문제를 찾을 때)
@@ -430,6 +431,27 @@ export async function startMirror(o) {
     }
   }
 
+  // 그림 줄이기. 끄려면 PARLOR_IMAGES=original
+  const imagesOff = (o.images ?? process.env.PARLOR_IMAGES) === 'original';
+  const shrinker = imagesOff ? null : createShrinker({ cdp, dir: o.userDataDir ? path.join(o.userDataDir, 'parlor-images') : mkdtempSync(path.join(os.tmpdir(), 'parlor-images-')) });
+  let phoneBox = { w: 1290, h: 2796 }; // 폰 화면의 실제 픽셀 수. 폰이 붙으면 그 폰 값으로 바뀐다
+  // 화면에 그림으로 넣으려고 받는 요청만 줄인다. 주소를 새 탭에서 열거나 파일로 받으면 원본이 간다.
+  const wantsSmall = (req) => !!shrinker && req.method === 'GET' && !req.headers.range
+    && /image\/webp/.test(String(req.headers.accept || '')) && (req.headers['sec-fetch-dest'] ? req.headers['sec-fetch-dest'] === 'image' : /^image\//.test(req.headers.accept));
+  const CAN_SHRINK = /^(image\/(png|apng|jpe?g|webp|bmp|x-ms-bmp)|application\/octet-stream|binary\/octet-stream|)$/i;
+  // 그림 하나를 보낸다. 폰이 이미 가진 것이면 304로 끝낸다.
+  async function sendImage(req, res, headers, body) {
+    const sha = createHash('sha1').update(body).digest('hex');
+    const box = phoneBox;
+    const small = await shrinker.shrink(body, box, sha).catch(() => null);
+    const out = { ...headers, etag: `"p-${sha}${small ? `-${box.w}x${box.h}` : ''}"`, vary: [headers.vary, 'Accept, Sec-Fetch-Dest'].filter(Boolean).join(', ') };
+    for (const k of ['content-length', 'last-modified', 'accept-ranges', 'content-md5']) delete out[k];
+    if (String(req.headers['if-none-match'] || '').includes(out.etag)) { res.writeHead(304, out).end(); return; }
+    if (small) out['content-type'] = 'image/webp';
+    out['content-length'] = (small || body).length;
+    res.writeHead(200, out).end(small || body);
+  }
+
   const blobCache = new Map();
   // blob 그림 가져오기: 한 번에 2개까지, 같은 그림은 한 번만
   const blobInflight = new Map();
@@ -509,10 +531,16 @@ export async function startMirror(o) {
       headers.cookie = [...own, ...cookies.map((c) => `${c.name}=${c.value}`)].join('; ');
     }
     if (!headers.cookie) delete headers.cookie;
+    const small = loggedIn(req) && wantsSmall(req);
+    // 폰이 가진 것은 줄인 그림이라 리스 서버에 물어도 소용없다 → sendImage가 직접 비교한다
+    if (small) { delete headers['if-none-match']; delete headers['if-modified-since']; }
     // 공식 RisuAI의 그림(/sw/img/…)은 리스 서버에 없고 브라우저 안 서비스 워커가 만들어 준다.
     // 리스 서버가 404를 주면 서버 Chrome의 리스 화면에서 받아 본다.
     const viaPage = req.method === 'GET' && loggedIn(req);
-    const sendBlob = (b) => res.writeHead(200, { 'content-type': b.type, 'cache-control': 'private, max-age=31536000' }).end(b.body);
+    const sendBlob = (b) => {
+      const h = { 'content-type': b.type, 'cache-control': 'private, max-age=31536000' };
+      return small ? sendImage(req, res, h, b.body) : res.writeHead(200, h).end(b.body);
+    };
     if (viaPage && blobCache.has(req.url)) return sendBlob(blobCache.get(req.url));
     const mod = target.protocol === 'https:' ? await import('node:https') : http;
     await new Promise((done) => {
@@ -523,6 +551,15 @@ export async function startMirror(o) {
         }
         const out = {};
         for (const [k, v] of Object.entries(r.headers)) if (k !== 'connection' && k !== 'keep-alive' && k !== 'transfer-encoding') out[k] = v;
+        if (small && r.statusCode === 200 && !r.headers['content-encoding'] && CAN_SHRINK.test(String(r.headers['content-type'] || '').split(';')[0].trim())
+          && !(Number(r.headers['content-length']) > 30e6)) {
+          const parts = [];
+          let n = 0;
+          try { for await (const d of r) { parts.push(d); n += d.length; if (n > 60e6) throw new Error('너무 큼'); } } catch { res.destroy(); done(); return; }
+          await sendImage(req, res, out, Buffer.concat(parts));
+          done();
+          return;
+        }
         // 공식 RisuAI 서버처럼 압축하지 않고 주는 글 파일(CSS 등)은 여기서 압축한다. 조금씩 오는 답변(event-stream)은 그대로 둔다.
         const type = String(r.headers['content-type'] || '');
         if (r.statusCode === 200 && req.method === 'GET' && !r.headers['content-encoding'] && Number(r.headers['content-length']) > 1024
@@ -685,6 +722,10 @@ export async function startMirror(o) {
         const v = await readJson(req);
         const width = Math.min(Math.max(v.w | 0, 200), 3000);
         const height = Math.min(Math.max(v.h | 0, 200), 3000);
+        const d = Math.min(Math.max(Number(v.d) || 3, 1), 3);
+        // 화면 전체 크기로 정한다. 보이는 높이로 하면 자판이 올라올 때마다 값이 바뀌어 그림을 다시 만들게 된다.
+        const [a, b] = [Number(v.sw) || width, Number(v.sh) || height].map((x) => Math.min(Math.max(x, 200), 4000));
+        phoneBox = { w: Math.round(Math.min(a, b) * d), h: Math.round(Math.max(a, b) * d) };
         await enqueue(() => page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true }));
         res.writeHead(204).end();
       } else if (p === '/__parlor/stats') {
@@ -697,6 +738,7 @@ export async function startMirror(o) {
           '최근 1분 폰으로 보낸 양': kb(stats.wire.reduce((n, [, b]) => n + b, 0)),
           '압축하기 전': kb(total),
           '종류별': Object.fromEntries(Object.entries(byKind).sort((a, b) => b[1] - a[1]).map(([k, v]) => [k, kb(v)])),
+          '그림(켠 뒤로)': shrinker ? `${shrinker.stats.count}장, 원본 ${kb(shrinker.stats.from)} → ${kb(shrinker.stats.to)}` : '줄이지 않음',
           '최근 입력(기다림·처리 ms)': stats.events.slice().reverse(),
           '서버 리수 JS 메모리': m.JSHeapUsedSize ? Math.round(m.JSHeapUsedSize / 1048576) + 'MB' : '?',
           '서버 리수 DOM 노드 수': m.Nodes ?? '?',
@@ -706,7 +748,9 @@ export async function startMirror(o) {
         // 읽기만 하므로 누르기 줄(enqueue)과 따로 처리한다. 그림이 많아도 누르기가 밀리지 않게.
         const b = await blobLimited(url.searchParams.get('u') || '');
         if (!b) { res.writeHead(404).end(); return; }
-        res.writeHead(200, { 'content-type': b.type, 'cache-control': 'private, max-age=31536000, immutable' }).end(b.body);
+        const h = { 'content-type': b.type, 'cache-control': 'private, max-age=31536000, immutable' };
+        if (wantsSmall(req)) await sendImage(req, res, h, b.body);
+        else res.writeHead(200, h).end(b.body);
       } else {
         res.writeHead(404).end();
       }
