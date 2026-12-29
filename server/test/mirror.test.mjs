@@ -902,16 +902,20 @@ test('Enter로 보내는 입력칸은 보낸 뒤 줄바꿈이 남지 않음', as
   assert.equal(await mirror.evaluate('t.value'), '');
 });
 
-test('플러그인 창 위에 뜬 확인 창(리스의 권한 묻기)이 있으면 뒤의 창 버튼이 눌리지 않음', async () => {
+// PocketRisu·RisuBard의 확인 창은 뜰 때 body를 pointer-events:none으로 바꾼다. RisuAI는 바꾸지 않는다.
+for (const lock of [false, true]) test(`플러그인 창 위에 뜬 확인 창(리스의 권한 묻기)이 있으면 뒤의 창 버튼이 눌리지 않음${lock ? ' (화면 잠금)' : ''}`, async () => {
   await tap('#plugin');
   await waitFor(`!!${inPlug('#px')}`);
   await mirror.evaluate(`(() => {
-    const o = document.createElement('div'); o.id = 'ov'; o.style.cssText = 'position:absolute;inset:0;width:100vw;height:100vh;z-index:1100;background:rgba(0,0,0,.5)';
+    const o = document.createElement('div'); o.id = 'ov'; o.style.cssText = 'position:absolute;inset:0;width:100vw;height:100vh;z-index:1100;background:rgba(0,0,0,.5);pointer-events:auto';
+    if (${lock}) document.body.style.pointerEvents = 'none';
     o.innerHTML = '<div style="position:absolute;top:60%;left:30%;background:#234;padding:10px"><button id="ovy">YES</button></div>';
-    window.ovn = 0; o.onclick = () => { window.ovn++; }; o.querySelector('button').onclick = (e) => { e.stopPropagation(); o.remove(); };
+    window.ovn = 0; o.onclick = () => { window.ovn++; }; o.querySelector('button').onclick = (e) => { e.stopPropagation(); o.remove(); document.body.style.pointerEvents = ''; };
     scrollTo(0, 0); document.body.append(o);
   })()`);
   await waitFor(`!!document.querySelector('#ovy')`);
+  // 앞서 잠깐 그린 것이 남아 있으면 문제가 안 드러난다 → 다시 안 그릴 때까지 기다린다
+  if (!process.env.PARLOR_PAINT) while (await mirror.evaluate('getComputedStyle(document.documentElement).opacity') !== '0') await new Promise((r) => setTimeout(r, 100));
   await new Promise((r) => setTimeout(r, 300));
   await tapInPlug('#px');
   await new Promise((r) => setTimeout(r, 700));

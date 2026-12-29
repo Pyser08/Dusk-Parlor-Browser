@@ -458,8 +458,13 @@
     // 그리지 않으면 Chrome은 무엇이 플러그인 창(iframe)을 덮고 있는지 몰라서, 창 위에 뜬 확인 창을 눌러도
     // 뒤의 창에 누르기를 보낸다. 그렇게 겹친 자리를 누를 때만 잠깐 그린다.
     async reveal(x, y) {
-      const under = document.elementsFromPoint(x, y).findIndex((e) => e.tagName === 'IFRAME');
-      if (under < 1 || window.__parlorPaint) return;
+      if (window.__parlorPaint || document.elementFromPoint(x, y)?.tagName === 'IFRAME') return;
+      // elementsFromPoint로 찾지 않는다: 확인 창이 뜨면 body가 pointer-events:none이 되어 창이 목록에서 빠진다
+      const under = [...document.getElementsByTagName('iframe')].some((f) => {
+        const r = f.getBoundingClientRect();
+        return x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+      });
+      if (!under) return;
       const on = performance.now() < paintUntil;
       paintUntil = performance.now() + 1500;
       if (on) return;
