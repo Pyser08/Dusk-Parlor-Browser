@@ -2,6 +2,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import zlib from 'node:zlib';
 import net from 'node:net';
 import { createHash } from 'node:crypto';
 import os from 'node:os';
@@ -132,8 +133,8 @@ icon.onclick = () => { iconcount.textContent = 'icon:' + (++ic); };
 fm.onsubmit = (e) => { e.preventDefault(); fo.textContent = 'sent:' + fi.value; };
 // 공식 RisuAI는 시작할 때 서비스 워커가 등록돼야 넘어간다
 sw.onclick = async () => {
-  const r = await navigator.serviceWorker.register('/sw.js', { scope: '/swscope/' });
-  while (!r.active) await new Promise((ok) => setTimeout(ok, 50));
+  const r = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+  while (!r.active || !navigator.serviceWorker.controller) await new Promise((ok) => setTimeout(ok, 50));
   swout.textContent = 'active';
 };
 let n = 0;
@@ -151,6 +152,7 @@ const bytes = Uint8Array.from(atob('${PNG}'), (ch) => ch.charCodeAt(0));
 img.src = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
 </script></body></html>`;
 
+const BIG_CSS = '.a{color:red}\n'.repeat(2000);
 let fixture, mirror, phone, phoneCdp, tab;
 
 const evalOn = async (expr) => {
@@ -216,8 +218,14 @@ before(async () => {
       else res.writeHead(401).end();
     } else if (req.url === '/dusk.js') {
       res.writeHead(200, { 'content-type': 'text/javascript' }).end('//@name dusk_atelier');
+    } else if (req.url === '/big.css') {
+      res.writeHead(200, { 'content-type': 'text/css', 'content-length': BIG_CSS.length }).end(BIG_CSS);
     } else if (req.url === '/sw.js') {
-      res.writeHead(200, { 'content-type': 'text/javascript', 'service-worker-allowed': '/' }).end('self.addEventListener("install", () => self.skipWaiting())');
+      res.writeHead(200, { 'content-type': 'text/javascript', 'service-worker-allowed': '/' }).end(`self.addEventListener('install', () => self.skipWaiting());
+        self.addEventListener('activate', (e) => e.waitUntil(clients.claim()));
+        self.addEventListener('fetch', (e) => { if (e.request.url.endsWith('/swimg.png')) e.respondWith(new Response(Uint8Array.from(atob('${PNG}'), (c) => c.charCodeAt(0)), { headers: { 'content-type': 'image/png' } })); });`);
+    } else if (req.url === '/swimg.png' || req.url === '/none.png') {
+      res.writeHead(404).end(); // 서비스 워커만 만들 수 있는 그림(공식 RisuAI의 /sw/img/…)
     } else if (req.url === '/beep.wav') {
       res.writeHead(200, { 'content-type': 'audio/wav' }).end(WAV);
     } else if (req.url === '/newpage') {
@@ -642,6 +650,43 @@ test('nginx 같은 앞단 서버가 화면 스트림을 모아 두지 않도록 
   }
 });
 
+test('폰으로 가는 화면 내용과 글 파일을 압축해 보내되 바로바로 도착함', async () => {
+  const cookie = await loginCookie();
+  const get = (path, enc) => new Promise((ok, no) => {
+    http.get({ host: '127.0.0.1', port: mirror.port, path, headers: { cookie, ...(enc ? { 'accept-encoding': enc } : {}) } }, ok).on('error', no);
+  });
+  const r = await get('/__parlor/stream', 'gzip, br');
+  try {
+    assert.equal(r.headers['content-encoding'], 'gzip');
+    const un = r.pipe(zlib.createGunzip());
+    un.on('error', () => {});
+    let got = '';
+    un.on('data', (d) => { got += d; });
+    const seen = async (s) => { const t0 = Date.now(); while (!got.includes(s)) { if (Date.now() - t0 > 5000) throw new Error('시간 초과: ' + s); await new Promise((k) => setTimeout(k, 5)); } return Date.now() - t0; };
+    await seen('"op":"snap"');
+    for (let i = 0; i < 5; i++) {
+      await mirror.evaluate(`document.body.setAttribute('data-gz', 'gz-${i}')`);
+      assert.ok(await seen(`gz-${i}`) < 1000, '모아 두지 않고 바로 나옴');
+    }
+    await mirror.evaluate(`document.body.removeAttribute('data-gz')`);
+  } finally { r.destroy(); }
+  // 압축을 모르는 쪽에는 그대로 보낸다
+  const plain = await get('/__parlor/stream');
+  assert.equal(plain.headers['content-encoding'], undefined);
+  plain.destroy();
+  const css = await get('/big.css', 'gzip');
+  assert.equal(css.headers['content-encoding'], 'gzip');
+  let n = 0; let text = '';
+  css.on('data', (d) => { n += d.length; });
+  for await (const d of css.pipe(zlib.createGunzip())) text += d;
+  assert.equal(text, BIG_CSS);
+  assert.ok(n < BIG_CSS.length / 5);
+  const raw = await get('/big.css');
+  assert.equal(raw.headers['content-encoding'], undefined);
+  assert.equal(raw.headers['content-length'], String(BIG_CSS.length));
+  raw.destroy();
+});
+
 test('서버 화면은 그리지 않되(투명) 폰에는 그 스타일이 가지 않음', async () => {
   // 바로 앞 시험이 스트림을 가져가 폰이 끊겨 있으므로 새로 연다
   await tab.send('Page.reload');
@@ -667,6 +712,35 @@ test('답변이 이어질 때 메시지를 통째로 갈아 끼워도 폰은 같
   await tap('#st p');
   await waitFor(`document.querySelector('#st p').textContent === '눌림'`);
   await mirror.evaluate(`document.querySelector('#st').remove()`);
+});
+
+test('메시지 상자를 통째로 버리고 몇 번에 나눠 다시 만들어도(공식 RisuAI) 달라진 글자만 보냄', async () => {
+  // Svelte가 하는 순서 그대로: 새 상자 추가 → 옛 상자의 자식을 하나씩 떼고 상자 제거 → 잠시 뒤 틀 → 잠시 뒤 글
+  await mirror.evaluate(`(() => {
+    const d = document.createElement('div'); d.id = 'rm'; document.body.append(d);
+    const later = () => new Promise((r) => setTimeout(r, 2));
+    window.remount = async (text) => {
+      const old = d.firstChild;
+      const box = document.createElement('div'); box.className = 'chat-message-container';
+      d.append(box);
+      if (old) { while (old.firstChild) old.firstChild.remove(); old.remove(); }
+      box.append(document.createComment(''), document.createTextNode(' '));
+      await later();
+      const body = document.createElement('div'); body.innerHTML = '<b>이름</b><span class="chattext"></span>'; box.append(body);
+      await later();
+      body.lastChild.innerHTML = text.split('|').map((t) => '<p>' + t + '</p>').join('');
+    };
+  })()`);
+  await mirror.evaluate(`remount('첫 문단입니다|시작')`);
+  await waitFor(`document.querySelector('#rm .chattext')?.innerHTML === '<p>첫 문단입니다</p><p>시작</p>'`);
+  await evalOn(`window.__keep = document.querySelector('#rm .chattext p'); window.__blank = 0; new MutationObserver(() => { if (!document.querySelector('#rm .chattext p')) window.__blank++; }).observe(document.querySelector('#rm'), { subtree: true, childList: true }); 1`);
+  let s = '시작';
+  for (let i = 0; i < 20; i++) { s += ' 토막' + i; await mirror.evaluate(`remount(${JSON.stringify('첫 문단입니다|' + s)})`); await new Promise((r) => setTimeout(r, 40)); }
+  await waitFor(`document.querySelector('#rm .chattext')?.innerHTML === ${JSON.stringify('<p>첫 문단입니다</p><p>' + s + '</p>')}`);
+  assert.equal(await evalOn(`document.querySelector('#rm .chattext p') === window.__keep`), true, '같은 노드를 계속 씀');
+  assert.equal(await evalOn('window.__blank'), 0, '중간에 비지 않음');
+  assert.equal(await evalOn(`document.querySelector('#rm').innerHTML`), await mirror.evaluate(`document.querySelector('#rm').innerHTML`));
+  await mirror.evaluate(`document.querySelector('#rm').remove()`);
 });
 
 test('무작위로 바꾸고 옮기고 되돌려도 폰 화면이 서버와 똑같음', async () => {
@@ -702,6 +776,25 @@ test('무작위로 바꾸고 옮기고 되돌려도 폰 화면이 서버와 똑�
 test('서비스 워커가 멈추지 않고 등록됨(공식 RisuAI는 등록돼야 시작함)', async () => {
   await tap('#sw');
   await waitFor(`document.querySelector('#swout').textContent === 'active'`);
+});
+
+test('서비스 워커가 만들어 주는 그림도 폰에 보임', async () => {
+  await mirror.evaluate(`(() => { for (const k of ['swimg', 'none']) { const i = document.createElement('img'); i.id = k; i.src = '/' + k + '.png'; document.body.append(i); } })()`);
+  await waitFor(`document.querySelector('#swimg')?.naturalWidth === 1`);
+  // 정말 없는 그림은 그대로 404
+  const r = await fetch(`http://127.0.0.1:${mirror.port}/none.png`, { headers: { cookie: await loginCookie() } });
+  assert.equal(r.status, 404);
+  await mirror.evaluate(`document.querySelector('#swimg').remove(); document.querySelector('#none').remove()`);
+});
+
+test('파일 칸이 화면에 붙어 있어도 폰에서 사라지지 않음', async () => {
+  await mirror.evaluate(`(() => { const d = document.createElement('div'); d.id = 'fw'; d.innerHTML = '<input type="file" id="ff">'; document.body.append(d); const t = new DataTransfer(); t.items.add(new File(['x'], 'a.txt')); ff.files = t.files; })()`);
+  await mirror.evaluate(`fw.append(Object.assign(document.createElement('b'), { textContent: '뒤' }))`);
+  await waitFor(`document.querySelector('#fw b')?.textContent === '뒤'`);
+  await tab.send('Page.reload');
+  await waitFor(`!!document.querySelector('#fw b')`);
+  assert.equal(await evalOn(`document.querySelector('#fw input')?.type`), 'file');
+  await mirror.evaluate(`fw.remove()`);
 });
 
 test('서버 Chrome에서 다른 탭이 앞에 와도 리스 화면은 멈추지 않음', async () => {

@@ -267,6 +267,7 @@
     }
 
     function setVal(n, o) {
+      if (n.type === 'file') return; // 파일 칸의 값은 브라우저가 못 바꾸게 막는다
       if (n.type === 'checkbox' || n.type === 'radio') { n.checked = !!o.k; return; }
       if (n.value === o.v) return;
       if (n === document.activeElement && (composing || (posted.get(n) || []).includes(o.v))) return;

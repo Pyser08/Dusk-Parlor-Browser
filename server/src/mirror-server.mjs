@@ -7,6 +7,7 @@ import { Readable } from 'node:stream';
 import { randomBytes, createHash } from 'node:crypto';
 import net from 'node:net';
 import tls from 'node:tls';
+import zlib from 'node:zlib';
 import { writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { CDP, openPage, session } from './cdp.mjs';
@@ -18,6 +19,10 @@ const AGENT = (process.env.PARLOR_PAINT ? 'window.__parlorPaint = 1;\n' : '') + 
 const CLIENT_HTML = readFileSync(here('../client/index.html'));
 const CLIENT_JS = readFileSync(here('../client/mirror.js'));
 const LOGIN_HTML = readFileSync(here('../client/login.html'));
+const CLIENT_JS_GZ = zlib.gzipSync(CLIENT_JS);
+// 폰 데이터를 아끼려고 글로 된 것은 압축해 보낸다
+const TEXTY = /^(text\/|application\/(json|javascript|xml|manifest\+json)|image\/svg)/i;
+const canGzip = (req) => /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''));
 
 const KEYS = {
   Enter: 13, Escape: 27, Tab: 9, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40,
@@ -41,11 +46,31 @@ export async function startMirror(o) {
   // 서버 → 폰 메시지: { f: 프레임 키, ops: [...] }. 최상위 프레임 키는 'top'.
   const dbg = process.env.PARLOR_DEBUG ? (...a) => console.error('[dbg]', ...a) : () => {};
   // 상태(/__parlor/stats): 최근 1분 동안 폰으로 보낸 양과 종류, 최근 입력 처리 시간
-  const stats = { sent: [], events: [] };
+  const stats = { sent: [], wire: [], events: [] };
   const statSent = (bytes, kind) => {
     const now = Date.now();
     stats.sent.push([now, bytes, kind]);
     while (stats.sent.length && stats.sent[0][0] < now - 60000) stats.sent.shift();
+  };
+  const statWire = (bytes) => {
+    const now = Date.now();
+    stats.wire.push([now, bytes]);
+    while (stats.wire.length && stats.wire[0][0] < now - 60000) stats.wire.shift();
+  };
+  // 폰으로 가는 줄기. 같은 모양이 되풀이되는 내용이라 압축하면 크게 준다.
+  // 한 줄을 쓸 때마다 바로 내보내야(SYNC_FLUSH) 답변이 끊기지 않고 이어진다.
+  const openStream = (req, res, headers) => {
+    if (!canGzip(req)) {
+      res.writeHead(200, headers);
+      return { write: (s) => { statWire(Buffer.byteLength(s)); res.write(s); }, end: (s) => res.end(s) };
+    }
+    res.writeHead(200, { ...headers, 'content-encoding': 'gzip', vary: 'accept-encoding' });
+    const gz = zlib.createGzip({ flush: zlib.constants.Z_SYNC_FLUSH });
+    gz.on('data', (b) => { statWire(b.length); res.write(b); });
+    gz.on('end', () => res.end());
+    gz.on('error', () => res.end());
+    res.on('close', () => gz.destroy());
+    return { write: (s) => { if (!gz.destroyed) gz.write(s); }, end: (s) => { if (!gz.destroyed) gz.end(s); } };
   };
   const broadcast = (f, opsJson) => {
     dbg('보냄', f, opsJson.slice(0, 80));
@@ -484,13 +509,35 @@ export async function startMirror(o) {
       headers.cookie = [...own, ...cookies.map((c) => `${c.name}=${c.value}`)].join('; ');
     }
     if (!headers.cookie) delete headers.cookie;
+    // 공식 RisuAI의 그림(/sw/img/…)은 리스 서버에 없고 브라우저 안 서비스 워커가 만들어 준다.
+    // 리스 서버가 404를 주면 서버 Chrome의 리스 화면에서 받아 본다.
+    const viaPage = req.method === 'GET' && loggedIn(req);
+    const sendBlob = (b) => res.writeHead(200, { 'content-type': b.type, 'cache-control': 'private, max-age=31536000' }).end(b.body);
+    if (viaPage && blobCache.has(req.url)) return sendBlob(blobCache.get(req.url));
     const mod = target.protocol === 'https:' ? await import('node:https') : http;
     await new Promise((done) => {
-      const up = mod.request({ host: target.hostname, port: target.port || (target.protocol === 'https:' ? 443 : 80), method: req.method, path: req.url, headers }, (r) => {
+      const up = mod.request({ host: target.hostname, port: target.port || (target.protocol === 'https:' ? 443 : 80), method: req.method, path: req.url, headers }, async (r) => {
+        if (r.statusCode === 404 && viaPage) {
+          const b = await blobLimited(req.url).catch(() => null);
+          if (b) { r.resume(); sendBlob(b); done(); return; }
+        }
         const out = {};
         for (const [k, v] of Object.entries(r.headers)) if (k !== 'connection' && k !== 'keep-alive' && k !== 'transfer-encoding') out[k] = v;
-        res.writeHead(r.statusCode, out);
-        r.pipe(res);
+        // 공식 RisuAI 서버처럼 압축하지 않고 주는 글 파일(CSS 등)은 여기서 압축한다. 조금씩 오는 답변(event-stream)은 그대로 둔다.
+        const type = String(r.headers['content-type'] || '');
+        if (r.statusCode === 200 && req.method === 'GET' && !r.headers['content-encoding'] && Number(r.headers['content-length']) > 1024
+          && TEXTY.test(type) && !/event-stream/i.test(type) && canGzip(req)) {
+          delete out['content-length'];
+          delete out['accept-ranges'];
+          if (out.etag && !out.etag.startsWith('W/')) out.etag = 'W/' + out.etag;
+          out['content-encoding'] = 'gzip';
+          out.vary = [out.vary, 'accept-encoding'].filter(Boolean).join(', ');
+          res.writeHead(200, out);
+          r.pipe(zlib.createGzip()).pipe(res);
+        } else {
+          res.writeHead(r.statusCode, out);
+          r.pipe(res);
+        }
         r.on('end', done);
         r.on('error', done);
       });
@@ -542,23 +589,24 @@ export async function startMirror(o) {
       if (p === '/__parlor/' || p === '/__parlor') {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }).end(CLIENT_HTML);
       } else if (p === '/__parlor/mirror.js') {
-        res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' }).end(CLIENT_JS);
+        const gz = canGzip(req);
+        res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store', ...(gz ? { 'content-encoding': 'gzip' } : {}) }).end(gz ? CLIENT_JS_GZ : CLIENT_JS);
       } else if (p === '/__parlor/stream') {
-        // nginx 등 앞단 서버 뒤에 있어도 바로바로 가도록: 버퍼링 끄기(X-Accel-Buffering)·압축 안 함(no-transform).
+        // nginx 등 앞단 서버 뒤에 있어도 바로바로 가도록: 버퍼링 끄기(X-Accel-Buffering)·앞단에서 다시 압축하지 않기(no-transform).
         // 앞단 서버가 없으면 그냥 무시되는 헤더라 늘 붙인다.
-        res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store, no-transform', connection: 'keep-alive', 'x-accel-buffering': 'no' });
+        const out = openStream(req, res, { 'content-type': 'text/event-stream', 'cache-control': 'no-store, no-transform', connection: 'keep-alive', 'x-accel-buffering': 'no' });
         // 탭 하나를 한 번에 한 폰만 쓴다. 새로 연 폰(sid 없음)이 이전 폰을 끊고, 끊긴 폰이 자동 재연결(sid 있음)로
         // 다시 빼앗지는 않는다. 끊긴 폰은 '여기서 다시 열기'로 새로 열어야 되찾는다.
         const old = url.searchParams.get('sid');
-        if (old && current && current.sid !== old) { res.end('event: bye\ndata: {}\n\n'); return; }
+        if (old && current && current.sid !== old) { out.end('event: bye\ndata: {}\n\n'); return; }
         if (current && current.sid !== old) bye(current);
-        const me = { sid: old || randomBytes(9).toString('base64url'), res };
+        const me = { sid: old || randomBytes(9).toString('base64url'), res: out };
         current = me;
-        res.write(`event: hello\ndata: ${JSON.stringify({ sid: me.sid })}\n\n`);
-        if (o.dusk && !state.duskHintDone) res.write(`data: ${JSON.stringify({ f: 'top', ops: [{ op: 'duskhint' }] })}\n\n`);
-        clients.add(res);
-        const ping = setInterval(() => res.write(': ping\n\n'), 20000);
-        req.on('close', () => { clients.delete(res); clearInterval(ping); if (current === me) current = null; });
+        out.write(`event: hello\ndata: ${JSON.stringify({ sid: me.sid })}\n\n`);
+        if (o.dusk && !state.duskHintDone) out.write(`data: ${JSON.stringify({ f: 'top', ops: [{ op: 'duskhint' }] })}\n\n`);
+        clients.add(out);
+        const ping = setInterval(() => out.write(': ping\n\n'), 20000);
+        req.on('close', () => { clients.delete(out); clearInterval(ping); if (current === me) current = null; });
         enqueue(snapAll);
       } else if (req.method === 'POST' && p.startsWith('/__parlor/') && (!current || req.headers['x-parlor-sid'] !== current.sid)) {
         // 끊긴 폰(또는 아직 연결 전)의 입력은 받지 않는다
@@ -646,7 +694,8 @@ export async function startMirror(o) {
         const m = await page.send('Performance.getMetrics').then((r) => Object.fromEntries(r.metrics.map((x) => [x.name, x.value])), () => ({}));
         const kb = (n) => Math.round(n / 1024) + 'KB';
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }).end(JSON.stringify({
-          '최근 1분 폰으로 보낸 양': kb(total),
+          '최근 1분 폰으로 보낸 양': kb(stats.wire.reduce((n, [, b]) => n + b, 0)),
+          '압축하기 전': kb(total),
           '종류별': Object.fromEntries(Object.entries(byKind).sort((a, b) => b[1] - a[1]).map(([k, v]) => [k, kb(v)])),
           '최근 입력(기다림·처리 ms)': stats.events.slice().reverse(),
           '서버 리수 JS 메모리': m.JSHeapUsedSize ? Math.round(m.JSHeapUsedSize / 1048576) + 'MB' : '?',

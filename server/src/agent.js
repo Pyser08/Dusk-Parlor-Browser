@@ -11,13 +11,16 @@
   const skipped = new WeakSet();
   let nextId = 1;
   let sent = new Set(); // 클라이언트가 이미 가진 노드 id
+  let kidsOf = new Map(); // 노드 id → 폰이 지금 가진 자식 id들(순서대로)
 
   const idOf = (n) => {
     let i = ids.get(n);
     if (!i) { i = nextId++; ids.set(n, i); byId.set(i, new WeakRef(n)); }
     return i;
   };
-  const node = (i) => byId.get(i)?.deref() || null;
+  const at = (i) => byId.get(i)?.deref() || null;
+  // 밖(폰 입력)에서 id로 찾을 때: 모아 둔 변화를 먼저 반영해야 방금 새로 만든 노드로 이어진다
+  const node = (i) => { flush(); return at(i); };
   const known = (n) => { const i = ids.get(n); return i && sent.has(i) ? i : 0; };
 
   // blob: 주소는 폰에서 열 수 없으니 서버 경유 주소로 바꾼다.
@@ -53,22 +56,26 @@
       if (n.type === 'checkbox' || n.type === 'radio') o.k = n.checked;
     }
     for (const c of n.childNodes) if (keep(c)) o.c.push(ser(c));
+    kidsOf.set(i, o.c.map((c) => c.i));
     return o;
   }
 
   function unsend(n) {
     const i = ids.get(n);
-    if (i) sent.delete(i);
+    // 앱이 자식을 나중에 떼면 변화 기록에 안 잡히므로, 폰이 가진 자식 목록으로도 따라 내려간다(다른 곳에 살아 있으면 그대로 둠)
+    const had = kidsOf.get(i) || [];
+    if (i) { sent.delete(i); kidsOf.delete(i); }
     for (const c of n.childNodes) unsend(c);
+    for (const k of had) { const c = at(k); if (c && sent.has(k) && !c.isConnected) unsend(c); }
   }
 
   // 리수는 답변이 한 토막 올 때마다 메시지 HTML을 통째로 갈아 끼운다. 그대로 보내면 같은 글을 매번 다시
   // 보내고 폰도 매번 새로 그린다. 그래서 빠진 노드와 새 노드를 짝지어 id를 물려주고 달라진 곳만 보낸다.
   // 자기 상태가 있는 요소(입력칸·캔버스·iframe·소리 등)와 폰에 보내지 않는 요소는 짝짓지 않는다.
   const NO_MORPH = /^(script|noscript|base|link|style|iframe|canvas|video|audio|input|textarea|select|option|object|embed)$/i;
-  function morph(old, n, ops, dirty) {
+  function morph(old, n, ops) {
     const i = known(old);
-    if (!i || known(n) || old.isConnected || dirty.has(old) || skipped.has(old) || old.nodeType !== n.nodeType) return 0;
+    if (!i || known(n) || old.isConnected || skipped.has(old) || old.nodeType !== n.nodeType) return 0;
     if (n.nodeType === 1) {
       if (old.localName !== n.localName || old.namespaceURI !== n.namespaceURI || NO_MORPH.test(n.localName)) return 0;
       if (n.localName.includes('-') || old.isContentEditable || n.isContentEditable) return 0;
@@ -90,21 +97,50 @@
     for (const at of old.attributes) {
       if (!dropAttr(n, at.name) && !n.hasAttribute(at.name)) ops.push({ op: 'attr', i, k: at.name, v: null });
     }
-    const was = [...old.childNodes].filter(keep);
+    // 프레임워크는 상자를 버릴 때 자식부터 하나씩 떼기도 한다 → 지금 자식이 아니라 폰이 가진 자식과 비교한다
+    const was = (kidsOf.get(i) || []).map(at);
     const now = [...n.childNodes].filter(keep);
     let same = was.length === now.length;
     const c = now.map((ch, k) => {
       const have = known(ch);
-      const r = have || (was[k] ? morph(was[k], ch, ops, dirty) : 0);
+      const r = have || (was[k] ? morph(was[k], ch, ops) : 0);
       if (!r || have) same = false;
       return r ? { r } : ser(ch);
     });
     if (!same) ops.push({ op: 'kids', p: i, c });
+    kidsOf.set(i, c.map((x) => x.r || x.i));
     return i;
   }
 
+  // 변화는 멎을 때까지 잠깐 모아서 보낸다. 공식 RisuAI는 답변 한 토막마다 메시지 상자를 버리고 몇 번에 나눠 새로 만드는데,
+  // 만드는 도중에 보내면 짝을 못 찾아 메시지를 통째로 다시 보내고 폰에서는 메시지가 비었다 채워진다.
+  // 10ms 동안 조용하면 보내고(50ms에 한 번까지), 계속 바뀌어도 100ms는 넘기지 않는다.
+  let buf = [];
+  let flushTimer = 0;
+  let flushed = 0;
+  let firstRec = 0;
+  let lastRec = 0;
+  const tick = () => {
+    const now = performance.now();
+    const due = Math.min(firstRec + 100, Math.max(lastRec + 10, flushed + 50));
+    if (now >= due) flush();
+    else flushTimer = setTimeout(tick, due - now);
+  };
   const mo = new MutationObserver((recs) => {
+    lastRec = performance.now();
+    if (!buf.length) firstRec = lastRec;
+    for (const r of recs) buf.push(r);
+    if (!flushTimer) flushTimer = setTimeout(tick, 10);
+  });
+  function flush() {
+    const recs = buf.concat(mo.takeRecords());
+    clearTimeout(flushTimer);
+    flushTimer = 0;
+    if (!recs.length) return;
+    buf = [];
+    flushed = performance.now();
     const ops = [];
+    const seen = new Set(); // 한 번에 모인 같은 속성·글자 변화는 마지막 값만
     const dirty = new Set();
     const removed = new Set();
     const gone = new Map(); // 부모 → 빠진 노드들(순서대로)
@@ -123,12 +159,17 @@
       const ti = known(t);
       if (!ti) continue;
       if (r.type === 'attributes') {
-        if (dropAttr(t, r.attributeName) || skipped.has(t)) continue;
+        if (dropAttr(t, r.attributeName) || skipped.has(t) || seen.has(ti + r.attributeName)) continue;
+        seen.add(ti + r.attributeName);
         const v = t.getAttribute(r.attributeName);
+        if (v === r.oldValue) continue; // 바뀌었다가 되돌아옴
         ops.push({ op: 'attr', i: ti, k: r.attributeName, v: v == null ? null : fix(v) });
       } else if (r.type === 'characterData') {
-        if (t.parentNode && skipped.has(t.parentNode)) continue;
-        ops.push({ op: 'text', i: ti, v: t.parentNode?.nodeName === 'STYLE' ? fix(t.data) : t.data });
+        if (seen.has(ti) || (t.parentNode && skipped.has(t.parentNode))) continue;
+        seen.add(ti);
+        if (t.parentNode?.nodeName === 'STYLE') ops.push({ op: 'text', i: ti, v: fix(t.data) });
+        else if (r.oldValue && t.data.startsWith(r.oldValue)) { if (t.data !== r.oldValue) ops.push({ op: 'more', i: ti, v: t.data.slice(r.oldValue.length) }); }
+        else ops.push({ op: 'text', i: ti, v: t.data });
       }
     }
     for (const p of dirty) {
@@ -139,14 +180,16 @@
       for (const ch of p.childNodes) {
         if (!keep(ch)) continue;
         let ci = known(ch);
-        if (!ci && k < olds.length) ci = morph(olds[k++], ch, ops, dirty);
+        if (!ci && k < olds.length) ci = morph(olds[k++], ch, ops);
         c.push(ci ? { r: ci } : ser(ch));
       }
-      ops.push({ op: 'kids', p: ids.get(p), c });
+      const pi = ids.get(p);
+      kidsOf.set(pi, c.map((x) => x.r || x.i));
+      ops.push({ op: 'kids', p: pi, c });
     }
     for (const n of removed) if (!n.isConnected) unsend(n);
     emit(ops);
-  });
+  }
 
   // 복사: 서버 Chrome의 클립보드가 아니라 폰 클립보드로 보낸다.
   const emitClip = (t) => { if (t) emit([{ op: 'clip', text: String(t) }]); };
@@ -362,6 +405,7 @@
     setTimeout(() => {
       scrollQueued = false;
       const ops = [];
+      flush(); // 새 내용보다 스크롤이 먼저 가면 폰에서 끝까지 못 내려간다
       for (const [i, t] of scrolls) ops.push({ op: 'scroll', i, x: t.scrollLeft, y: t.scrollTop });
       scrolls.clear();
       emit(ops);
@@ -369,7 +413,10 @@
   }, true);
 
   function snap() {
+    mo.takeRecords();
+    buf = [];
     sent = new Set();
+    kidsOf = new Map();
     const root = document.documentElement;
     if (!root) return;
     const ops = [{ op: 'snap', root: ser(root), title: document.title }];
@@ -378,7 +425,7 @@
     emit(ops);
   }
 
-  mo.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+  mo.observe(document, { subtree: true, childList: true, attributes: true, characterData: true, attributeOldValue: true, characterDataOldValue: true });
 
   // 폰의 터치는 아이콘 안쪽 SVG 조각(폭 0인 선 등)을 눌린 요소로 잡는다. 그런 조각은 크기가 없어
   // 누를 좌표를 못 구하므로 아이콘 전체(<svg>)를 기준으로 삼는다.
@@ -503,7 +550,10 @@
       }
     },
     async blob(u) {
+      // blob:이 아닌 주소는 서비스 워커가 만들어 주는 파일일 때만 여기서 받는다
+      if (!u.startsWith('blob:') && !navigator.serviceWorker?.controller) return null;
       const r = await fetch(u);
+      if (!r.ok) return null;
       const b = new Uint8Array(await r.arrayBuffer());
       let s = '';
       for (let k = 0; k < b.length; k += 0x8000) s += String.fromCharCode.apply(null, b.subarray(k, k + 0x8000));
