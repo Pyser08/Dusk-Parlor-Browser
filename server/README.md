@@ -26,6 +26,15 @@
 - 결과: PC는 `http://<서버>:7777/`(리스 그대로), 폰은 `http://<서버>:7777/__parlor/`.
 - Dusk Cellar 실행기는 리스에 `PORT`를 그대로 넘겨서 함께 돌아요.
 
+- 폴더째(`server/`를 `Dusk-Parlor`라는 이름으로) 리스 폴더에 넣고 그 안의 설치 파일을 실행해도 돼요. 이때는 아무것도 내려받지 않아요.
+
+## 폰 연결 (QR·8자리 코드)
+- 설치가 끝나면 터미널에 QR과 8자리 코드가 나와요. 앱에서 QR을 비추거나 코드를 넣으면 끝이고, 다음부터는 묻지 않고 바로 들어가요.
+- 다시 보기: `connect.command`(맥), `connect.bat`(윈도우), `node src/pair-cli.mjs`(모두). 이미 연결한 폰의 앱 화면 창에서도 띄울 수 있어요.
+- 코드는 5분 동안 한 번만 쓸 수 있어요(`PARLOR_CODE_TTL`로 바꿈).
+- 도메인이 없으면 같은 와이파이에서만 돼요. 컴퓨터가 잠들면 연결도 끊겨요.
+- 안드로이드 앱 만들기: `cd android && bash build.sh`(안드로이드 SDK와 JDK 17 필요).
+
 ## 실행
 ```
 cd server
@@ -38,7 +47,8 @@ PARLOR_TARGET=http://127.0.0.1:6001 npm start
 | PARLOR_TARGET | (필수) | 서버에서 열 리수 주소 |
 | PARLOR_PORT / PARLOR_HOST | 7300 / 0.0.0.0 | 미러 서버 주소 |
 | PARLOR_PROFILE | server/.parlor-profile | Chrome 프로필(리수 로그인·저장소 유지) |
-| CHROME_BIN | google-chrome | Chrome 실행 파일 |
+| CHROME_BIN | 스스로 찾음 | Chrome 실행 파일 |
+| PARLOR_CODE_TTL | 300 | 연결 코드가 살아 있는 시간(초) |
 | PARLOR_PAINT | 없음 | 설정 시 서버 Chrome도 화면을 그림(기본은 부하를 줄이려고 안 그림, 화면 캡처로 문제 찾을 때 사용) |
 | PARLOR_IMAGES | 없음 | `original`이면 그림을 줄이지 않고 원본 그대로 보냄 |
 | PARLOR_DEBUG | 없음 | 설정 시 프레임 연결·클릭·대화상자 진단 로그 출력 |
@@ -62,7 +72,7 @@ PARLOR_TARGET=http://127.0.0.1:6001 npm start
 - `alert`/`confirm`/`prompt`는 폰에 띄우고, 폰의 답을 서버로 돌려줘요. 폰이 연결돼 있지 않으면 바로 닫아요.
 - 서버에서만 일어나는 일은 폰 아래 안내 화면으로 이어 받아요.
   - 파일 가져오기: 서버의 파일 창을 가로채(`Page.setInterceptFileChooserDialog`) 폰에 "파일을 골라 주세요" → 고른 파일을 서버 입력칸에 넣음.
-  - Dusk Atelier: 처음 접속한 폰에 설치 안내를 한 번 띄워요("다시 안 보기" 또는 설치하면 다시 안 뜸, 기록은 프로필 폴더 `parlor-state.json`). 플러그인 가져오기처럼 `.js` 파일 창이 뜨면 "Dusk Atelier 최신판 넣기" 버튼이 있어서, 누르면 서버가 GitHub 최신 릴리즈를 받아 넣어요. RisuBard는 플러그인 목록이 리수 저장 데이터에 있어서 미러에서 설치하면 PC에서도 그대로예요. 끄려면 `PARLOR_DUSK=0`(설치 옵션 `--no-dusk`).
+  - Dusk Atelier: 처음 접속한 폰에 설치 안내를 한 번 띄워요(닫거나 설치하면 다시 안 뜸, 기록은 프로필 폴더 `parlor-state.json`). 플러그인 가져오기처럼 `.js` 파일 창이 뜨면 "Dusk Atelier 최신판 넣기" 버튼이 있어서, 누르면 서버가 GitHub 최신 릴리즈를 받아 넣어요. RisuBard는 플러그인 목록이 리수 저장 데이터에 있어서 미러에서 설치하면 PC에서도 그대로예요. 끄려면 `PARLOR_DUSK=0`(설치 옵션 `--no-dusk`).
   - 내보내기: 서버 Chrome 다운로드를 가로채 폰에 "파일 받기" 링크.
   - 복사: 클립보드 API·`execCommand('copy')`를 가로채 폰 클립보드로(막히면 "폰에 복사" 버튼).
   - 클립보드 읽기: 앱의 `clipboard.readText()`·`read()`는 폰에 "붙여넣을 내용"을 띄워 폰 클립보드나 직접 입력한 글을 돌려줌.
@@ -80,14 +90,13 @@ PARLOR_TARGET=http://127.0.0.1:6001 npm start
 - `blob:` 이미지는 `/__parlor/blob`으로 서버 페이지에서 꺼내 전달. 그 밖의 정적 파일(CSS·폰트·이미지)은 위의 넘기기 길로 받아요.
 
 ## 시험
-`npm test` — 가짜 리수 페이지를 Chrome 두 개로 확인해요(42건).
+`npm test` — 가짜 리수 페이지를 Chrome 두 개로 확인해요(64건).
 - 기본: 미러 로그인, 리수로 넘기기(POST·웹소켓), 첫 화면, 스크립트 차단, CSS 프록시, 쿠키 필요한 파일, blob 이미지, 클릭 왕복, 한글 입력+Enter
 - 프레임: 같은 출처 iframe, 플러그인 iframe 표시·클릭·입력·`confirm`·재접속 복원·닫기, 가려진 요소 안 누르기
 - 터치: 아이콘(SVG) 버튼, 누른 자리 그대로 누르기, click만 오는 입력칸 포커스
 - 파일·복사·드래그: 파일 가져오기, 내보내기, 복사, 드래그 앤 드롭
 - 그 밖: 서식 편집기, 우클릭·길게 누르기, 새 창, 알림, 안내 상자 위치, 소리·TTS, 캔버스, 호버, 클립보드 읽기, 다른 폰 접속 시 넘겨주기, nginx 뒤 스트림 버퍼링, Dusk 설치 안내·버튼
 
-맥에서는 `CHROME_BIN="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" npm test`.
 
 ## 알려진 한계
 - 미러 로그인은 HTTP라면 비밀번호가 평문으로 오가요. 밖에서 쓸 때는 nginx 등으로 HTTPS를 붙여 주세요.

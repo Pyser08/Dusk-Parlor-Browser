@@ -2,11 +2,13 @@ import { spawn } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { findChrome } from '../chrome-get.cjs';
 
 // 헤드리스 Chrome을 띄우고 DevTools 주소를 돌려준다.
 export async function launchChrome({ bin, userDataDir, extraArgs = [] } = {}) {
   const dir = userDataDir || mkdtempSync(path.join(os.tmpdir(), 'parlor-chrome-'));
-  const exe = bin || process.env.CHROME_BIN || 'google-chrome';
+  const exe = bin || findChrome(fileURLToPath(new URL('..', import.meta.url))) || 'google-chrome';
   const args = [
     // Chrome for Testing의 헤드리스 전용 판(chrome-headless-shell)은 원래 헤드리스라 '=new'를 쓰지 않는다
     /headless-shell/i.test(path.basename(exe)) ? '--headless' : '--headless=new',

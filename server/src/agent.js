@@ -4,6 +4,10 @@
   // 모든 프레임(플러그인 iframe 포함)에서 실행된다. 어느 프레임의 메시지인지는
   // 서버가 바인딩 호출의 실행 맥락으로 구분해 붙인다(DESIGN-frames.md).
   if (window.__parlor) return;
+  // 리스는 창이 초점을 다시 받으면 파일 고르기를 취소한 것으로 친다. 폰에서 고르는 동안에는 그 신호를 막는다.
+  // 창에 오는 신호는 등록한 순서대로 불리므로, 리스보다 먼저 실행되는 여기서 걸어 둔다.
+  const picking = new Set();
+  window.addEventListener('focus', (e) => { if (picking.size && e.target === window) e.stopImmediatePropagation(); }, true);
   const emit = (ops) => { if (ops.length) try { window.__parlorEmit(JSON.stringify(ops)); } catch {} };
 
   const ids = new WeakMap();
@@ -132,7 +136,25 @@
     for (const r of recs) buf.push(r);
     if (!flushTimer) flushTimer = setTimeout(tick, 10);
   });
+  // 메시지가 내 말인지 캐릭터 말인지는 화면만 봐서는 알 수 없어서, 리스 데이터를 읽어 이름표를 달아 둔다(읽기만 함).
+  function markRoles() {
+    const list = document.querySelectorAll('.risu-chat[data-chat-index]:not([data-parlor-role])');
+    if (!list.length) return;
+    let chars;
+    try { chars = globalThis.__pluginApis__?.getDatabase?.()?.characters; } catch {}
+    if (!chars) return;
+    let chat = null;
+    for (const m of list) {
+      const i = Number(m.dataset.chatIndex);
+      const id = m.dataset.chatId;
+      if (i < 0 || !id) { m.setAttribute('data-parlor-role', 'char'); continue; }
+      const has = (c) => c?.message?.[i]?.chatId === id;
+      if (!has(chat)) chat = chars.map((c) => c?.chats?.[c.chatPage]).find(has);
+      if (chat) m.setAttribute('data-parlor-role', chat.message[i].role === 'user' ? 'user' : 'char');
+    }
+  }
   function flush() {
+    try { markRoles(); } catch {}
     const recs = buf.concat(mo.takeRecords());
     clearTimeout(flushTimer);
     flushTimer = 0;
@@ -408,7 +430,8 @@
       scrollQueued = false;
       const ops = [];
       flush(); // 새 내용보다 스크롤이 먼저 가면 폰에서 끝까지 못 내려간다
-      for (const [i, t] of scrolls) ops.push({ op: 'scroll', i, x: t.scrollLeft, y: t.scrollTop });
+      // mx·my: 끝까지 내렸을 때의 값. 폰이 새 화면이라 높이가 다르면 비율로 맞춘다
+      for (const [i, t] of scrolls) ops.push({ op: 'scroll', i, x: t.scrollLeft, y: t.scrollTop, mx: t.scrollWidth - t.clientWidth, my: t.scrollHeight - t.clientHeight });
       scrolls.clear();
       emit(ops);
     }, 30);
@@ -421,6 +444,8 @@
     kidsOf = new Map();
     const root = document.documentElement;
     if (!root) return;
+    try { markRoles(); } catch {}
+    mo.takeRecords();
     const ops = [{ op: 'snap', root: ser(root), title: document.title }];
     const se = document.scrollingElement;
     if (se && known(se)) ops.push({ op: 'scroll', i: known(se), x: se.scrollLeft, y: se.scrollTop });
@@ -454,6 +479,13 @@
   }, true);
 
   window.__parlor = {
+    // 파일 칸을 붙들어 두어 오래 골라도 사라지지 않는다. 끝나면 놓고, 취소였으면 리스가 알게 신호를 보낸다
+    pick(el) { picking.add(el); return el.accept || ''; },
+    picked(el, cancel) {
+      if (!picking.delete(el) || !cancel) return;
+      el.dispatchEvent(new Event('cancel', { bubbles: true }));
+      window.dispatchEvent(new Event('focus'));
+    },
     snap,
     // 그리지 않으면 Chrome은 무엇이 플러그인 창(iframe)을 덮고 있는지 몰라서, 창 위에 뜬 확인 창을 눌러도
     // 뒤의 창에 누르기를 보낸다. 그렇게 겹친 자리를 누를 때만 잠깐 그린다.
@@ -506,6 +538,11 @@
       if (!hit || !(hit === n || n.contains(hit))) return null;
       return { x, y };
     },
+    // 요소 안의 비율 자리를 화면 좌표로(끌기용: 가려졌는지 보지 않고 스크롤도 하지 않는다)
+    spot(i, fx, fy) {
+      const r = node(i)?.getBoundingClientRect?.();
+      return r && r.width > 0 && r.height > 0 ? { x: r.left + fx * r.width, y: r.top + fy * r.height } : null;
+    },
     // 폰의 서식 편집기(contenteditable)에서 친 글자. Svelte bind:textContent 등은 input 이벤트로 읽는다.
     edit(i, v) {
       const n = node(i);
@@ -557,10 +594,20 @@
       }
       n.dispatchEvent(new KeyboardEvent('keyup', init));
     },
+    // 떠 있는 메뉴만 닫는다. 진짜로 누르면 그 자리의 단추까지 눌리므로, 메뉴가 기다리는 '바깥 누름' 신호만 준다
+    dismiss() {
+      const at = document.querySelector('.default-chat-screen') || document.body;
+      const o = { bubbles: true, cancelable: true, composed: true, button: 0, clientX: 1, clientY: 1, pointerType: 'mouse', isPrimary: true, pointerId: 1 };
+      for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) at.dispatchEvent(new (t[0] === 'p' ? PointerEvent : MouseEvent)(t, o));
+    },
     apply(ev) {
       const n = ev.i ? node(ev.i) : document.scrollingElement;
       if (!n) return;
-      if (ev.type === 'scroll') { n.scrollLeft = ev.x; n.scrollTop = ev.y; return; }
+      if (ev.type === 'scroll') {
+        n.scrollLeft = ev.x;
+        n.scrollTop = Number.isFinite(ev.ry) ? ev.ry * (n.scrollHeight - n.clientHeight) : ev.y;
+        return;
+      }
       if (ev.type === 'input' || ev.type === 'change') {
         if (n.type === 'checkbox' || n.type === 'radio') n.checked = !!ev.k;
         else n.value = ev.v;

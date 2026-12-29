@@ -1,0 +1,374 @@
+// 새 화면: 미러가 그린 리스 화면에 부품 이름표(part, data-s)를 붙이고 우리 모양(view.css)을 입힌다.
+// 리스의 요소를 옮기거나 새로 만들지 않으므로 리스에 있는 단추와 기능은 모두 그대로 작동한다.
+// 자리(data-s) 사이의 껍데기는 wrap으로 표시해 배치에서 빼고(display:contents), 부품 하나를 통째로 다시 짤 수 있게 한다.
+(() => {
+  const P = window.Parlor;
+  if (!P) return;
+  const CSS = '__VIEW_CSS__';
+  const html = document.documentElement;
+  const q = (s, r = document) => r.querySelector(s);
+  const qa = (s, r = document) => r.querySelectorAll(s);
+
+  // ── 고른 것 저장(이 기기에만) ──
+  const KEY = 'parlor-view';
+  const BASE = { on: { talk: 1, side: 1, set: 1, home: 1 }, tone: 'dark', talk: 'text', font: 'read', size: 100, skin: null };
+  let opt = { ...BASE };
+  try { const o = JSON.parse(localStorage.getItem(KEY) || '{}'); opt = { ...BASE, ...o, on: { ...BASE.on, ...o.on } }; } catch {}
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(opt)); } catch {} };
+
+  // ── 모양 입히기 ──
+  let sheet; let skinSheet;
+  try {
+    sheet = new CSSStyleSheet(); sheet.replaceSync(CSS);
+    skinSheet = new CSSStyleSheet();
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet, skinSheet];
+  } catch { sheet = null; }
+  const tags = sheet ? [] : [CSS, ''].map((t) => { const s = document.createElement('style'); s.textContent = t; return s; });
+  const dark = matchMedia('(prefers-color-scheme: dark)');
+  const isDark = () => (opt.tone === 'auto' ? dark.matches : opt.tone !== 'light');
+  dark.addEventListener?.('change', () => paint());
+
+  // RisuBard는 화면 구조와 스킨이 따로 있으므로 위키까지 원래 화면 그대로 둔다
+  let kind = '';
+  const findKind = () => {
+    if (/bard/i.test(document.title) || q('[data-skin-part=app-shell]')) return 'bard';
+    if (/pocket/i.test(document.title)) return 'pocket';
+    return q('#app main') ? 'ai' : '';
+  };
+  const any = () => !!kind && kind !== 'bard' && Object.values(opt.on).some(Boolean);
+
+  // 하늘: 점으로 찍은 오로라. 한 번만 그려 그림으로 쓴다(움직이지 않음)
+  const skies = {};
+  const sky = (d) => (skies[d] ??= (() => {
+    const mix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
+    const W = 440; const H = 340; const S = 2; const n = 5;
+    const cv = document.createElement('canvas'); cv.width = W * S; cv.height = H * S;
+    const g = cv.getContext('2d'); g.scale(S, S);
+    let r = 7; const rnd = () => (r = (r * 16807) % 2147483647) / 2147483647;
+    const [top, low, glow, glow2] = d ? [[30, 38, 104], [74, 52, 138], [118, 236, 200], [185, 168, 255]] : [[112, 143, 240], [240, 196, 226], [255, 255, 255], [255, 214, 232]];
+    for (let y = 0; y < H; y += n) for (let x = 0; x < W; x += n) {
+      const v = y / H; let c = mix(top, low, Math.min(1, v * 1.5));
+      for (const [k, f, col] of [[0.24, 1.1, glow], [0.42, 1.7, glow2]]) {
+        const mid = H * (k + 0.09 * Math.sin(x * 0.011 * f + k * 9) + 0.035 * Math.sin(x * 0.034 * f));
+        const e = (mid - y) / H; const s = e > 0 ? Math.exp(-e * 9) : Math.exp(e * 46);
+        c = mix(c, col, s * (0.5 + 0.3 * Math.sin(x * 0.09 * f + k * 20)));
+      }
+      if (rnd() > 0.992 && v < 0.6) c = [255, 255, 255];
+      const fade = Math.max(0, 1 - v * 1.02);
+      if (rnd() > fade * 1.5) continue;
+      g.fillStyle = `rgba(${c.map(Math.round)},${fade})`; g.beginPath(); g.arc(x + n / 2, y + n / 2, n * (0.2 + 0.36 * fade), 0, 7); g.fill();
+    }
+    return cv.toDataURL();
+  })());
+
+  // ── 이름표 ──
+  const part = (el, v) => { if (el && el.getAttribute('part') !== v) el.setAttribute('part', v); return el; };
+  const slot = (el, v) => { if (el && el.getAttribute('data-s') !== v) el.setAttribute('data-s', v); return el; };
+  const btn = (r, icon) => q(icon.split(' ').map((i) => `.lucide-${i}`).join(','), r)?.closest('button,[role=button]');
+  // 자리들과 부품 사이에 낀 껍데기
+  const wrap = (root, slots) => {
+    for (const s of slots) for (let e = s?.parentElement; e && e !== root; e = e.parentElement) if (!e.dataset.s) slot(e, 'wrap');
+  };
+
+  function message(m) {
+    part(m, 'message');
+    const text = q('.chattext', m);
+    const edit = text ? null : q('textarea', m);
+    const tool = q('.button-icon-edit, .button-icon-menu, .button-icon-remove', m)?.parentElement;
+    const tools = tool && (tool.previousElementSibling || tool.parentElement.childElementCount > 1 ? tool.parentElement : tool);
+    const model = q('.lucide-bot', m)?.closest('button')?.parentElement;
+    const name = [...qa('span', m)].find((s) => !s.closest('.chattext, button') && s.childElementCount === 0 && s.textContent.trim() && !tools?.contains(s) && !model?.contains(s));
+    const face = [...qa('.shadow-lg, .avatar, img', m)].find((e) => !e.closest('.chattext, button') || e.closest('button')?.childElementCount === 1 && !e.closest('.chattext'));
+    const old = m._s || [];
+    const now = [slot(text || edit, text ? 'text' : 'edit'), slot(tools, 'tools'), slot(model, 'model'), slot(name, 'name'), slot(face, 'face')];
+    for (const e of old) if (e && !now.includes(e)) e.removeAttribute('data-s');
+    m._s = now;
+    wrap(m, now);
+  }
+
+  function talk() {
+    const screen = part(q('.default-chat-screen'), 'screen');
+    if (!screen) return;
+    const ta = [...qa('textarea', screen)].find((t) => !t.closest('[data-chat-index]') && t.closest('div')?.querySelector('svg'));
+    const comp = part(ta?.parentElement, 'composer');
+    if (comp) {
+      slot(ta, 'input');
+      for (const b of comp.children) {
+        if (b === ta || b.localName === 'input') continue;
+        if (q('.lucide-menu', b) && b.localName === 'button') slot(b, 'menu');
+        else if (q('.lucide-maximize-2', b)) slot(b, 'expand');
+        else if (b.matches('.button-icon-send') || (b.localName !== 'textarea' && b.getAttribute('role') !== 'menu' && !b.matches('.absolute, .risu-chat-menu') && q('svg, .loadmove, [class*=load]', b))) slot(b, 'send');
+      }
+      const dock = comp.parentElement === screen ? null : [...(function* up(e) { while (e && e !== screen) { yield e; e = e.parentElement; } })(comp.parentElement)].pop();
+      part(dock, 'dock');
+    }
+    for (const m of qa('.risu-chat[data-chat-index]', screen)) message(m);
+    part(btn(q('#app main'), 'chevrons-up')?.parentElement, 'jump');
+  }
+
+  function side() {
+    const arrow = [...qa('#app main .lucide-arrow-right')].map((e) => e.closest('button')).find((b) => b?.matches('.absolute, .risu-aurora-tab'));
+    slot(arrow, 'open');
+    const rail = part(q('.rs-sidebar'), 'rail');
+    const panel = part(q('.setting-area'), 'panel');
+    if (!rail) return;
+    const host = q('.risu-sidebar-overlay') || q('.risu-sidebar-slot')?.parentElement;
+    if (host && host.localName !== 'main') part(host, 'side');
+    slot(btn(rail, 'list'), 'list');
+    slot(btn(rail, 'chevrons-left'), 'fold');
+    slot(btn(rail, 'settings')?.parentElement, 'tools');
+    for (const c of qa('[role=listitem]', rail)) {
+      if (!c.childElementCount) { slot(c, 'gap'); continue; }
+      slot(c, 'char');
+      const pin = q(':scope > .absolute', c) || c.firstElementChild;
+      const on = pin && !q('[data-char-id]', pin) && /\bh-(?!0\b|2\b)|(?:^|\s)opacity-100/.test(pin.className);
+      c.toggleAttribute('data-on', !!on);
+      slot(pin && !q('[data-char-id]', pin) ? pin : null, 'pin');
+    }
+    const add = [...rail.children].at(-1)?.querySelector(':scope > div:last-child > button');
+    slot(add, 'add');
+    if (!panel) return;
+    const tabs = [...qa('button', panel)].find((b) => b.textContent.trim() === '챗' || b.textContent.trim() === 'Chat')?.parentElement;
+    if (tabs && tabs.childElementCount === 2) {
+      slot(tabs, 'tabs');
+      const lit = [...tabs.children].find((b) => !/text-textcolor2|text-gray/.test(b.className));
+      for (const b of tabs.children) b.toggleAttribute('data-on', b === lit);
+    }
+    slot(btn(panel, 'folder-plus')?.parentElement, 'chatbar');
+    const first = q('[data-risu-chat-idx]', panel);
+    const fresh = first && [...qa('button', panel)].find((b) => !b.closest('[data-s=tabs]') && b.textContent.trim());
+    slot(fresh && fresh.compareDocumentPosition(first) & 4 ? fresh : null, 'new');
+    const icons = first ? null : btn(panel, 'smile')?.parentElement;
+    slot(icons, 'icons');
+    for (const r of qa('[data-risu-chat-idx]', panel)) {
+      part(r, 'chat');
+      r.toggleAttribute('data-on', /\bbg-selected\b/.test(r.className));
+    }
+  }
+
+  function settings() {
+    const c = q('.rs-setting-cont');
+    if (!c) return;
+    part(c, 'settings');
+    part(q('.rs-setting-cont-3', c), 'list');
+    const pg = part(q('.rs-setting-cont-4', c), 'page');
+    slot(btn(c, 'circle-x'), 'close');
+    if (pg) forms(pg);
+  }
+
+  // 설정과 캐릭터 화면 안의 칸들. 종류별로 한 가지 모양만 준다
+  function forms(r) {
+    for (const b of qa('button:not([data-s])', r)) {
+      if (b.matches('[role=switch], [role=checkbox]')) { slot(b, 'switch'); continue; }
+      const icon = q('svg, img', b); const text = b.textContent.trim();
+      slot(b, icon && !text ? 'icon' : text ? 'button' : 'plain');
+    }
+    for (const t of qa('.risu-seg, [role=tablist], .segmented-control-container', r)) tabs(t);
+  }
+  function tabs(t) {
+    if (t.childElementCount < 2) return;
+    slot(t, 'tabs');
+    for (const b of t.children) {
+      if (b.localName !== 'button') { slot(b, 'mark'); continue; }
+      slot(b, 'tab');
+      b.toggleAttribute('data-on', b.getAttribute('aria-selected') === 'true' || b.getAttribute('aria-pressed') === 'true' || /(^|\s)(bg-darkbutton|bg-selected|segmented-btn-active)(\s|$)/.test(b.className));
+    }
+  }
+
+  const VEIL = '[class*="bg-black/50"], [class*="bg-black/80"], [class*="bg-overlay/"]';
+  function floats() {
+    for (const m of qa('.risu-chat-menu, [role=menu]')) part(m, 'menu');
+    const mm = q('body .fixed.z-50.flex-col > .button-icon-tts, body .fixed.z-50.flex-col > .button-icon-remove, body .fixed.z-50.flex-col > .button-icon-copy')?.parentElement;
+    part(mm, 'menu');
+    for (const v of qa(VEIL)) {
+      const pos = v.classList;
+      if (!(pos.contains('absolute') || pos.contains('fixed')) || !v.childElementCount || v.closest('[data-chat-index]')) continue;
+      part(v, 'veil');
+      const box = [...v.children].find((c) => c.localName !== 'button' || q('*', c));
+      if (box && !box.getAttribute('part')) part(box, 'window');
+      forms(v);
+    }
+  }
+
+  function home() {
+    if (q('.default-chat-screen, .rs-setting-cont')) return;
+    const h = q('.risu-home') || q('#app main h2')?.closest('.overflow-y-auto, main > div');
+    part(h, 'home');
+  }
+
+  const clear = () => { for (const e of qa('[part]')) e.removeAttribute('part'); for (const e of qa('[data-s]')) e.removeAttribute('data-s'); for (const m of qa('[data-chat-index]')) m._s = null; };
+
+  function tag() {
+    if (!any()) return;
+    if (opt.on.talk) talk();
+    if (opt.on.side) side();
+    if (opt.on.set) settings();
+    if (opt.on.home) home();
+    floats();
+  }
+
+  // html에 붙인 표시는 리스가 화면을 통째로 다시 보내면 지워지므로 매번 확인한다
+  function dress() {
+    P.hooks.scaled = any();
+    for (const h of [host, P.UI.host]) h.toggleAttribute('data-light', any() && !isDark());
+    const want = any() ? { 'data-view': kind, 'data-tone': opt.tone === 'risu' ? 'risu' : isDark() ? 'dark' : 'light', 'data-talk': opt.talk, 'data-font': opt.font, ...(/Android/.test(navigator.userAgent) ? { 'data-android': '' } : {}) } : {};
+    for (const k of ['data-view', 'data-tone', 'data-talk', 'data-font', 'data-android']) want[k] == null ? html.removeAttribute(k) : html.getAttribute(k) !== want[k] && html.setAttribute(k, want[k]);
+    bars();
+    if (!any()) return;
+    const set = (k, v) => { if (html.style.getPropertyValue(k) !== v) html.style.setProperty(k, v); };
+    set('--zoom', String(opt.size / 100));
+    set('--t-set', /[가-힣]/.test(q('.rs-setting-cont-3')?.textContent || '가') ? "'설정'" : "'Settings'");
+    if (!html.style.getPropertyValue('--sky') || html._sky !== isDark()) { html._sky = isDark(); html.style.setProperty('--sky', `url(${sky(isDark())})`); }
+    for (const t of tags) if (!t.isConnected) html.append(t);
+    if (tags[1]) tags[1].textContent = skinCss();
+  }
+  // 앱 위아래 막대의 색을 화면에 맞춘다
+  let barAt = '';
+  function bars() {
+    if (!window.ParlorApp) return;
+    const [, r, g, b] = /(\d+),\s*(\d+),\s*(\d+)/.exec(getComputedStyle(any() ? html : q('#app main') || html).backgroundColor) || [0, 33, 34, 45];
+    const c = '#' + [r, g, b].map((v) => (+v).toString(16).padStart(2, '0')).join('');
+    if (c !== barAt) { barAt = c; window.ParlorApp.bars(c, (+r * 3 + +g * 6 + +b) / 10 > 140); }
+  }
+  const paint = () => { kind = findKind(); clear(); dress(); tag(); gear(); };
+
+  // 메뉴는 누른 자리 옆에 뜬다. 서버가 정한 자리는 서버 화면 기준이라 쓰지 않는다
+  addEventListener('pointerdown', (e) => {
+    const b = e.target.closest?.('button,[role=button]')?.getBoundingClientRect();
+    const x = b ? (b.left + b.right) / 2 : e.clientX;
+    html.style.setProperty('--tx', Math.round(x) + 'px');
+    html.style.setProperty('--ty', Math.round(b ? b.bottom : e.clientY) + 'px');
+    html.style.setProperty('--tb', Math.round(innerHeight - (b ? b.top : e.clientY)) + 'px');
+    html.toggleAttribute('data-low', e.clientY > innerHeight * 0.5);
+  }, true);
+
+  // 메뉴가 떠 있을 때 바깥을 누르면 메뉴만 닫는다. 뒤에 있던 단추가 같이 눌리지 않게 한다
+  addEventListener('click', (e) => {
+    const m = q('[part=menu]');
+    if (!m || !e.target.closest || e.target.closest('[part=menu]') || !m.getBoundingClientRect().width) return;
+    e.preventDefault(); e.stopImmediatePropagation();
+    m.style.setProperty('display', 'none', 'important');
+    P.post('event', { f: 'top', type: 'dismiss' });
+    setTimeout(() => m.style.removeProperty('display'), 900); // 서버에서 안 닫혔으면 다시 보여 준다
+  }, true);
+
+  // ── 앱 스킨: 파일 하나로 부품의 색과 모양을 바꾼다(HandOff/SKIN.md) ──
+  // 바깥 주소는 불러오지 않는다. 스킨이 누가 언제 앱을 쓰는지 알아낼 수 없게 한다
+  const skinCss = () => String(opt.skin?.css || '').replace(/@import[^;]*;?/gi, '').replace(/url\(\s*(['"]?)(?!data:|#)[^)]*\)/gi, 'none');
+  const wear = () => { try { skinSheet?.replaceSync(any() ? skinCss() : ''); } catch {} };
+  function readSkin(name, text) {
+    let css = text; let title = name.replace(/\.[^.]+$/, '');
+    if (/^\s*\{/.test(text)) {
+      const j = JSON.parse(text);
+      title = j.name || title;
+      css = (j.vars ? `html[data-view]{${Object.entries(j.vars).map(([k, v]) => `${k}:${v}!important`).join(';')}}` : '') + (j.css || '');
+    } else if (/<style/i.test(text)) {
+      title = /<title>([^<]+)/i.exec(text)?.[1] || title;
+      css = [...text.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/gi)].map((m) => m[1]).join('\n');
+    } else title = /@name\s+([^\n*]+)/.exec(text)?.[1].trim() || title;
+    if (!/\{[^}]*\}/.test(css)) throw new Error('모양이 들어 있지 않은 파일이에요');
+    return { name: String(title).slice(0, 60), css };
+  }
+
+  // ── 앱 화면 창 ──
+  const host = document.createElement('div');
+  host.id = '__parlor-view';
+  const root = host.attachShadow({ mode: 'open' });
+  host.style.cssText = 'all:initial!important;position:fixed!important;inset:0!important;z-index:2147483600!important;pointer-events:none!important;display:block!important';
+  root.innerHTML = `<style>__SHEET_CSS__</style><button id="gear" hidden aria-label="앱 화면"><svg viewBox="0 0 24 24"><path d="M4 7h9m5 0h2M4 17h2m5 0h9"/><circle cx="15.5" cy="7" r="2.5"/><circle cx="8.500" cy="17" r="2.500"/></svg></button><div id="veil" hidden><section role="dialog" aria-label="앱 화면"></section></div>`;
+  const $ = (id) => root.getElementById(id);
+  const box = root.querySelector('section');
+  const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  const put = () => { if (!host.isConnected) html.append(host); };
+  const old = P.UI.owns; P.UI.owns = (t) => t === host || old(t);
+
+  // 설정 화면에서만 닫기 단추 옆에 나온다
+  function gear() {
+    put();
+    const c = q('.rs-setting-cont, .settings-workspace');
+    const x = c && q('.lucide-circle-x, .lucide-x', c)?.closest('button')?.getBoundingClientRect();
+    const show = !!x?.width && (kind === 'bard' || !q('.rs-setting-cont-4', c)) && $('veil').hidden;
+    const g = $('gear');
+    if (g.hidden === show) g.hidden = !show;
+    if (!show) return;
+    g.style.top = Math.max(0, x.top + x.height / 2 - 22) + 'px';
+    g.style.right = innerWidth - x.left + 8 + 'px';
+  }
+
+  const PART = [['talk', '채팅'], ['side', '옆 막대'], ['set', '설정'], ['home', '처음 화면']];
+  const seg = (key, cur, list) => `<div class="seg" role="radiogroup">${list.map(([v, t]) => `<button role="radio" aria-checked="${v === cur}" data-set="${key}" data-v="${v}">${t}</button>`).join('')}</div>`;
+  const call = async (path, body) => { const r = await fetch('/__parlor/' + path, { method: body ? 'POST' : 'GET', headers: { 'content-type': 'application/json' }, body: body && JSON.stringify(body) }); if (!r.ok) throw new Error(r.status); return r.json(); };
+
+  function main() {
+    const bard = kind === 'bard';
+    box.innerHTML = `<header><h2>앱 화면</h2><button class="x" data-do="close" aria-label="닫기"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header>
+      ${bard ? '' : `<h3>밝기</h3>${seg('tone', opt.tone, [['dark', '어둡게'], ['light', '밝게'], ['auto', '기기 설정'], ['risu', '리스 색']])}
+      <h3>채팅</h3>${seg('talk', opt.talk, [['text', '글'], ['msgr', '메신저']])}
+      <h3>글꼴</h3>${seg('font', opt.font, [['read', '바탕'], ['ui', '고딕'], ['risu', '리스 글꼴']])}
+      <div class="row"><span>글자 크기</span><button class="step" data-size="-5" aria-label="작게">−</button><output>${opt.size}%</output><button class="step" data-size="5" aria-label="크게">+</button></div>
+      <h3>화면 고르기</h3>${PART.map(([k, t]) => `<div class="row"><span>${t}</span>${seg('on.' + k, opt.on[k] ? '1' : '0', [['1', '새 화면'], ['0', '리스 화면']])}</div>`).join('')}
+      <h3>앱 스킨</h3><div class="row"><span>${opt.skin ? esc(opt.skin.name) : '없음'}</span>${opt.skin ? '<button class="pill" data-do="bare">빼기</button>' : ''}<label class="pill">파일 넣기<input type="file" accept=".css,.json,.html,.txt,text/*,application/json" hidden></label></div><p class="err" hidden></p>`}
+      <h3>기기</h3><button class="line" data-do="pair">다른 기기 연결</button><button class="line" data-do="devices">연결된 기기</button>${window.ParlorApp ? '<button class="line" data-do="servers">서버 바꾸기</button>' : ''}`;
+  }
+  const back = (t) => `<header><button class="x" data-do="main" aria-label="뒤로"><svg viewBox="0 0 24 24"><path d="m14 6-6 6 6 6"/></svg></button><h2>${t}</h2></header>`;
+  let tick = 0;
+  async function pair() {
+    clearInterval(tick);
+    box.innerHTML = back('다른 기기 연결') + '<p>잠시만요</p>';
+    try {
+      const p = await call('pair/new', {});
+      const until = Date.now() + p.ttl * 1000;
+      box.innerHTML = `${back('다른 기기 연결')}<div class="qr">${p.svg}</div><p class="code" aria-label="연결 코드">${p.code.slice(0, 4)} ${p.code.slice(4)}</p><p class="sub">${esc(p.url.split('/')[2])}</p><p class="sub" id="left"></p>`;
+      const left = () => { const s = Math.max(0, Math.round((until - Date.now()) / 1000)); const e = $('left'); if (!e) return clearInterval(tick); if (!s) return pair(); e.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} 뒤에 새 코드로 바뀌어요`; };
+      left(); tick = setInterval(left, 1000);
+    } catch { box.innerHTML = back('다른 기기 연결') + '<p class="err">코드를 만들지 못했어요. 서버와 연결됐는지 확인해 주세요</p>'; }
+  }
+  async function devices() {
+    box.innerHTML = back('연결된 기기') + '<p>잠시만요</p>';
+    try {
+      const { list } = await call('devices');
+      box.innerHTML = back('연결된 기기') + list.map((d) => `<div class="row"><span>${esc(d.name)}${d.me ? ' <small>이 기기</small>' : ''}<small>${esc(new Date(d.at).toLocaleDateString('ko', { month: 'long', day: 'numeric' }))} 연결</small></span><button class="pill" data-cut="${d.id}">연결 끊기</button></div>`).join('');
+    } catch { box.innerHTML = back('연결된 기기') + '<p class="err">목록을 받지 못했어요</p>'; }
+  }
+  const open = () => { put(); main(); $('veil').hidden = false; box.scrollTop = 0; };
+  const close = () => { clearInterval(tick); $('veil').hidden = true; };
+  $('gear').onclick = open;
+  $('veil').onclick = (e) => { if (e.target.id === 'veil') close(); };
+  box.onclick = async (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    const d = b.dataset;
+    if (d.set) {
+      const [a, k] = d.set.split('.');
+      api.set(k ? { on: { [k]: +d.v } } : { [a]: d.v });
+      for (const s of b.parentElement.children) s.setAttribute('aria-checked', s === b);
+    } else if (d.size) {
+      api.set({ size: Math.min(150, Math.max(80, opt.size + +d.size)) });
+      root.querySelector('output').textContent = opt.size + '%';
+    } else if (d.cut) { await call('devices/cut', { id: d.cut }).catch(() => {}); if (b.parentElement.querySelector('small')?.textContent === '이 기기') location.reload(); else devices(); }
+    else if (d.do === 'close') close();
+    else if (d.do === 'main') { clearInterval(tick); main(); }
+    else if (d.do === 'pair') pair();
+    else if (d.do === 'devices') devices();
+    else if (d.do === 'servers') window.ParlorApp.home();
+    else if (d.do === 'bare') { api.set({ skin: null }); main(); }
+  };
+  box.onchange = async (e) => {
+    const f = e.target.files?.[0]; if (!f) return;
+    try { if (f.size > 3e6) throw new Error('3MB보다 작은 파일만 넣을 수 있어요'); api.set({ skin: readSkin(f.name, await f.text()) }); main(); }
+    catch (x) { const p = root.querySelector('.err'); p.textContent = x instanceof SyntaxError ? '파일을 읽지 못했어요. 내용이 깨져 있어요' : x.message; p.hidden = false; }
+  };
+
+  // 글이 써지는 동안에는 이미 이름표가 붙은 본문 안만 바뀐다. 그때는 다시 붙이지 않는다
+  const inText = (o) => { const n = P.node(o.op === 'kids' ? o.p : o.i); const e = n?.nodeType === 1 ? n : n?.parentElement; return !!e?.closest?.('[data-s=text]'); };
+  P.hooks.after = (ops) => {
+    const snap = ops.some((o) => o.op === 'snap');
+    if (snap || !kind) { const k = findKind(); if (k !== kind) { kind = k; wear(); } }
+    if (!snap && ops.every((o) => (o.op !== 'kids' && o.op !== 'attr') || inText(o))) return;
+    tag(); dress(); gear();
+  };
+  const api = { get opt() { return opt; }, set(o) { opt = { ...opt, ...o, on: { ...opt.on, ...o.on } }; save(); wear(); paint(); }, paint, open, close, kind: () => kind };
+  P.view = api;
+  addEventListener('resize', gear);
+  // 안드로이드의 뒤로 가기: 우리 창이 떠 있으면 그것부터 닫는다
+  P.back = () => { if (!$('veil').hidden) { const up = box.querySelector('[data-do=main]'); up ? up.click() : close(); return true; } const m = q('[part=menu]'); if (m) { P.post('event', { f: 'top', type: 'dismiss' }); return true; } const w = q('.sidebar-dismiss-area'); if (w?.getBoundingClientRect().width) return P.tap(w); const x = q('.rs-setting-cont .lucide-circle-x')?.closest('button'); return x ? P.tap(x) : false; };
+})();

@@ -8,12 +8,16 @@
   const ready = new Promise((r) => { gotSid = r; });
   const H = (extra) => ({ 'x-parlor-sid': sid, ...extra });
   let chain = ready;
+  let line = new AbortController(); // 연결을 새로 이을 때, 죽은 연결에 걸려 있던 요청을 놓아준다
+  let stale = () => {};             // 답이 없거나 거절되면 연결이 살아 있는지 확인한다(맨 아래)
   const post = (path, body) => {
-    chain = chain.then(() => fetch('/__parlor/' + path, {
-      method: 'POST',
-      headers: H({ 'content-type': 'application/json' }),
-      body: JSON.stringify(body),
-    })).catch(() => {});
+    chain = chain.then(async () => {
+      const t = setTimeout(() => stale(), 5000);
+      try {
+        const r = await fetch('/__parlor/' + path, { method: 'POST', headers: H({ 'content-type': 'application/json' }), body: JSON.stringify(body), signal: line.signal });
+        if (r.status === 409) stale();
+      } finally { clearTimeout(t); }
+    }).catch(() => {});
     return chain;
   };
 
@@ -27,6 +31,9 @@
   };
   let composing = false;
   const lastScroll = new WeakMap();
+  const touched = new WeakMap(); // 요소 → 폰에서 마지막으로 민 때
+  // 새 화면(view.js)이 끼어드는 자리. after: 화면이 바뀐 뒤, scaled: 서버와 배치가 다름
+  const hooks = { scaled: false, after: null };
 
   const drag = { on: false, suppress: false };
 
@@ -39,17 +46,26 @@
     host.style.cssText = 'position:fixed;left:0;right:0;top:0;z-index:2147483647;pointer-events:none';
     const root = host.attachShadow({ mode: 'open' });
     root.innerHTML = `<style>
-      .box{pointer-events:none;margin:10px auto;max-width:520px;padding:12px 14px;border-radius:12px;background:#1f2430;color:#eee;
-        font:15px/1.4 -apple-system,system-ui,sans-serif;box-shadow:0 4px 20px rgba(0,0,0,.4);display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-      .box b{flex:1 1 auto} a,button,label{font:inherit;color:#fff;background:#3b82f6;border:0;border-radius:8px;padding:8px 12px;text-decoration:none;cursor:pointer}
-      button.x{background:#444}
+      :host{--bg:#32343f;--fg:#f8f8f2;--soft:#b9bfd0;--line:#f8f8f21c;--key:#b9a8ff;--on:#1d1640}
+      :host([data-light]){--bg:#fff;--fg:#0f172a;--soft:#586174;--line:#0f172a14;--key:#6d4aff;--on:#fff}
+      *{box-sizing:border-box}
+      .box{pointer-events:none;margin:8px auto 0;width:calc(100% - 20px);max-width:480px;padding:8px 8px 8px 20px;border-radius:28px;background:var(--bg);color:var(--fg);
+        font:16px/1.45 'Pretendard Variable',Pretendard,'Apple SD Gothic Neo','Noto Sans KR',system-ui,sans-serif;word-break:keep-all;box-shadow:0 10px 34px #0006;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+      .box b{flex:1 1 auto;font-weight:600;padding:8px 0;min-width:0}
+      a,button,label.go{font:inherit;font-weight:700;font-size:15px;color:var(--on);background:var(--key);border:0;border-radius:22px;min-height:44px;padding:0 18px;display:inline-flex;align-items:center;text-decoration:none;cursor:pointer;overflow-wrap:anywhere}
+      button.x{background:var(--line);color:var(--fg)}
+      a:active,button:active,label.go:active{opacity:.6}
+      input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
+      textarea{background:var(--line);color:var(--fg);border:0;border-radius:18px;padding:12px 16px}
       /* 상자의 빈 곳은 터치가 아래 앱으로 통과하고, 버튼·링크·입력칸만 눌린다 */
-      .box a,.box button,.box input,.box textarea,.box label{pointer-events:auto} input[type=file]{max-width:100%;color:#ccc}
-      #clip{white-space:pre-wrap;max-height:30vh;overflow:auto;flex-basis:100%;font-size:13px;color:#bbb}
-      #kicked{position:fixed;inset:0;pointer-events:auto;background:rgba(10,12,18,.88);color:#eee;display:flex;flex-direction:column;
+      .box a,.box button,.box input,.box textarea,.box label{pointer-events:auto}
+      #clip{white-space:pre-wrap;overflow-wrap:anywhere;max-height:30vh;overflow:auto;flex-basis:100%;font-size:14px;color:var(--soft);padding:0 12px 8px 0}
+      #kicked{position:fixed;inset:0;pointer-events:auto;background:rgba(20,21,30,.92);color:#f8f8f2;display:flex;flex-direction:column;
         align-items:center;justify-content:center;gap:16px;padding:24px;text-align:center;font:16px/1.5 -apple-system,system-ui,sans-serif}
+      #off{position:fixed;left:50%;top:calc(10px + env(safe-area-inset-top,0px));transform:translateX(-50%);padding:9px 18px;border-radius:20px;background:#32343f;color:#f8f8f2;font:600 14px/1.4 -apple-system,system-ui,sans-serif;box-shadow:0 4px 18px rgba(0,0,0,.35);white-space:nowrap}
+      #off[hidden]{display:none}
       #list{max-height:35vh;overflow:auto;display:flex;flex-direction:column;padding-top:env(safe-area-inset-top)}
-    </style><div id="list"></div>`;
+    </style><div id="list"></div><div id="off" role="status" hidden>다시 잇는 중</div>`;
     const list = root.getElementById('list');
     const ensure = () => { if (!host.isConnected) document.documentElement.appendChild(host); };
     const box = (html, id) => {
@@ -71,13 +87,21 @@
     };
     const autoClose = (el, ms) => setTimeout(() => el.remove(), ms);
     const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+    let offTimer = 0;
     return {
       ensure,
+      // 끊긴 채 1.5초가 지나면 알린다(잠깐 끊긴 것은 조용히 잇는다)
+      offline(on) {
+        clearTimeout(offTimer);
+        const el = root.getElementById('off');
+        if (!on) el.hidden = true;
+        else if (el.hidden) offTimer = setTimeout(() => { ensure(); el.hidden = false; }, 1500);
+      },
       // 다른 폰이 이 탭을 가져갔을 때: 화면을 덮어 누르지 못하게 하고, 원하면 여기서 다시 연다.
-      // 처음 접속 때 한 번: Dusk Atelier 설치 안내
+      // 처음 접속 때 한 번: Dusk Atelier 설치 안내. 닫으면 다시 띄우지 않는다
       duskHint() {
-        const el = box('<b>Dusk Atelier를 설치하려면: 리수 설정 → 플러그인 → +를 누르고 \'Dusk Atelier 최신판 넣기\'를 누르세요.</b><button class="never">다시 안 보기</button>', 'duskhint');
-        el.querySelector('.never').onclick = () => { el.remove(); post('dusk-hint-done', {}); };
+        const el = box('<b>Dusk Atelier를 설치하려면: 설정 → 플러그인 → +를 누르고 \'Dusk Atelier 최신판 넣기\'를 누르세요.</b>', 'duskhint');
+        el.querySelector('.x').onclick = () => { el.remove(); post('dusk-hint-done', {}); };
       },
       kicked() {
         ensure();
@@ -88,9 +112,10 @@
         el.querySelector('button').onclick = () => location.reload();
         root.append(el);
       },
+      host,
       owns: (t) => t === host,
       file(op) {
-        const el = box(`<b>파일을 골라 주세요</b><input type="file" ${op.multiple ? 'multiple' : ''} accept="${esc(op.accept || '')}">${op.dusk ? '<button id="dusk">Dusk Atelier 최신판 넣기</button>' : ''}`, 'file');
+        const el = box(`<b>파일을 골라 주세요</b><label class="go">파일 고르기<input type="file" ${op.multiple ? 'multiple' : ''} accept="${esc(op.accept || '')}"></label>${op.dusk ? '<button id="dusk">Dusk Atelier 최신판 넣기</button>' : ''}`, 'file');
         if (op.dusk) {
           el.querySelector('#dusk').onclick = async () => {
             sent = true;
@@ -114,8 +139,12 @@
           await post('upload-done', { id: op.id, n: files.length });
           el.remove();
         };
+        // 방금 누른 것이 살아 있으면 바로 폰의 파일 고르기를 띄운다. 막히면 상자의 단추를 누르면 된다
+        if (!op.dusk && navigator.userActivation?.isActive) try { inp.click(); } catch {}
       },
       download(op) {
+        const href = `/__parlor/download/${encodeURIComponent(op.id)}`;
+        if (window.ParlorApp) { const a = document.createElement('a'); a.href = href; a.download = op.name; root.append(a); a.click(); a.remove(); return; } // 앱은 바로 받아서 알려 준다
         autoClose(box(`<b>파일 받기</b><a href="/__parlor/download/${encodeURIComponent(op.id)}" download="${esc(op.name)}">${esc(op.name)}</a>`, 'dl-' + op.id), 60000);
       },
       clipRead(op, f) {
@@ -125,7 +154,7 @@
           fetch('/__parlor/clip', { method: 'POST', headers: H({ 'content-type': 'application/json' }), body: JSON.stringify({ id: op.id, f, text }) }).catch(() => {});
           el.remove();
         };
-        el.querySelector('.read').onclick = () => navigator.clipboard?.readText().then(answer, () => { ta.placeholder = '여기에 붙여넣어 주세요'; ta.focus(); });
+        el.querySelector('.read').onclick = () => window.ParlorApp?.paste ? answer(window.ParlorApp.paste()) : navigator.clipboard?.readText().then(answer, () => { ta.placeholder = '여기에 붙여넣어 주세요'; ta.focus(); });
         el.querySelector('.send').onclick = () => answer(ta.value);
         el.querySelector('.x').onclick = () => answer(null);
       },
@@ -141,6 +170,7 @@
         el.querySelector('button:not(.x)').onclick = () => { onUnlock(); el.remove(); };
       },
       clip(text) {
+        if (window.ParlorApp?.copy) { window.ParlorApp.copy(text); return; }
         const el = box(`<b>복사됨</b><div id="clip">${esc(text)}</div>`, 'clipbox');
         // 폰 클립보드에 바로 넣어 본다. 사용자 동작 없이 막히면 버튼으로 다시 시도.
         navigator.clipboard?.writeText(text).catch(() => {
@@ -366,6 +396,16 @@
       } else if (op.op === 'enter') {
         entered(n, op);
       } else if (op.op === 'scroll') {
+        // 새 화면은 서버와 높이가 달라서 비율로 맞춘다. 방금 손으로 민 곳은 서버의 메아리로 되돌리지 않는다
+        if (hooks.scaled) {
+          if (performance.now() - (touched.get(n) || -1e4) < 1200) return;
+          const my = n.scrollHeight - n.clientHeight;
+          const y = op.my > 0 ? (op.y / op.my) * my : op.y;
+          lastScroll.set(n, { x: op.x, y });
+          n.scrollLeft = op.x;
+          n.scrollTop = y;
+          return;
+        }
         lastScroll.set(n, { x: op.x, y: op.y });
         n.scrollLeft = op.x;
         n.scrollTop = op.y;
@@ -566,11 +606,18 @@
       let last = 0;
       let lastPt = null;
       let tail = null;
+      const spotAt = (x, y) => {
+        let n = document.elementFromPoint(x, y);
+        while (n && !idOf.has(n)) n = n.parentNode;
+        const r = n?.getBoundingClientRect?.();
+        if (!r || !(r.width > 0 && r.height > 0)) return { x, y };
+        return { x, y, i: idOf.get(n), fx: (x - r.left) / r.width, fy: (y - r.top) / r.height };
+      };
       const sendMove = () => {
         tail = null;
         if (!lastPt || !drag.on) return;
         last = performance.now();
-        post('event', { f: key, type: 'drag', phase: 'move', x: lastPt.x, y: lastPt.y });
+        post('event', { f: key, type: 'drag', phase: 'move', ...spotAt(lastPt.x, lastPt.y) });
       };
       document.addEventListener('pointerdown', (e) => {
         if (e.button !== 0 || UI.owns(e.target)) return;
@@ -584,7 +631,7 @@
           if (!start.mouse && performance.now() - start.t < 300) { start = null; return; }
           if (drag.suppress) { start = null; return; } // 길게 누르기 메뉴가 이미 열림
           drag.on = true;
-          post('event', { f: key, type: 'drag', phase: 'start', x: start.x, y: start.y });
+          post('event', { f: key, type: 'drag', phase: 'start', ...spotAt(start.x, start.y) });
         }
         lastPt = pt;
         if (performance.now() - last >= 40) sendMove();
@@ -594,7 +641,7 @@
         if (drag.on) {
           clearTimeout(tail);
           sendMove();
-          post('event', { f: key, type: 'drag', phase: 'end', x: e.clientX, y: e.clientY });
+          post('event', { f: key, type: 'drag', phase: 'end', ...spotAt(e.clientX, e.clientY) });
           drag.suppress = true;
           setTimeout(() => { drag.suppress = false; }, 400);
         }
@@ -615,16 +662,22 @@
         timers.set(t, setTimeout(() => {
           timers.delete(t);
           const l = lastScroll.get(t);
-          if (l && l.x === t.scrollLeft && l.y === t.scrollTop) return;
+          if (l && Math.abs(l.x - t.scrollLeft) < 1.5 && Math.abs(l.y - t.scrollTop) < 1.5) return;
           lastScroll.set(t, { x: t.scrollLeft, y: t.scrollTop });
-          post('event', { f: key, type: 'scroll', i, x: t.scrollLeft, y: t.scrollTop });
+          touched.set(t, performance.now());
+          const my = t.scrollHeight - t.clientHeight;
+          post('event', { f: key, type: 'scroll', i, x: t.scrollLeft, y: t.scrollTop, ...(hooks.scaled && my > 0 ? { ry: t.scrollTop / my } : {}) });
         }, 60));
       }, true);
     }
 
-    const doc = { key, document, nodes, run, wire };
+    const doc = { key, document, nodes, idOf, run, wire };
     return doc;
   }
+
+  // 플러그인 칸의 내용을 다시 달라고 한다. 다시 이을 때 여러 곳에서 한꺼번에 부르므로 칸마다 한 번으로 묶는다
+  const asked = new Set();
+  const resnap = (f) => { if (asked.has(f)) return; asked.add(f); setTimeout(() => { asked.delete(f); post('resnap', { f }); }, 40); };
 
   // 연결 정보(frame op)와 iframe 요소가 모두 준비된 프레임을 붙인다.
   function attachFrames() {
@@ -640,7 +693,7 @@
       const q = pendingOps.get(key);
       pendingOps.delete(key);
       if (q) for (const ops of q) d.run(ops);
-      else if (cur) post('resnap', { f: key }); // 문서가 바뀌었는데 쌓인 내용이 없으면 다시 받는다
+      else if (cur) resnap(key); // 문서가 바뀌었는데 쌓인 내용이 없으면 다시 받는다
     }
   }
 
@@ -651,7 +704,7 @@
     if (cur && cur.document !== el.contentDocument) {
       docs.delete(key);
       attachFrames();
-      post('resnap', { f: key });
+      resnap(key);
     }
   }
 
@@ -677,12 +730,14 @@
       q.push(msg.ops);
     }
     attachFrames();
+    if (msg.f === 'top') try { hooks.after?.(msg.ops); } catch (e) { console.warn('[parlor]', e); }
     UI.ensure();
   }
 
   const top = Doc('top', document);
   docs.set('top', top);
   top.wire();
+  window.Parlor = { hooks, post, UI, node: (i) => top.nodes.get(i), tap: (n) => { const i = top.idOf.get(n); if (i) post('event', { f: 'top', type: 'click', i }); return !!i; }, resnap: () => post('resnap', { f: 'top' }) };
 
   let rz;
   const sendViewport = () => post('viewport', { w: innerWidth, h: innerHeight, sw: screen.width, sh: screen.height, d: devicePixelRatio });
@@ -691,16 +746,36 @@
 
   // 끊기면 같은 sid로 다시 붙고, 붙을 때마다 서버가 전체 화면을 다시 보낸다.
   // 그 사이 다른 폰이 탭을 가져갔으면 서버가 bye를 보내고, 그때는 다시 붙지 않는다.
+  let es = null, seen = Date.now(), gone = false, wait = 0;
+  const again = (ms) => { es?.close(); es = null; line.abort(); line = new AbortController(); if (gone) return; UI.offline(true); clearTimeout(wait); wait = setTimeout(connect, ms); };
   const connect = () => {
-    const es = new EventSource('/__parlor/stream' + (sid ? '?sid=' + encodeURIComponent(sid) : ''));
-    es.addEventListener('hello', (m) => { try { sid = JSON.parse(m.data).sid; gotSid(); } catch {} });
-    es.addEventListener('bye', () => { es.close(); UI.kicked(); });
-    es.onmessage = (m) => {
+    seen = Date.now();
+    const e = (es = new EventSource('/__parlor/stream' + (sid ? '?sid=' + encodeURIComponent(sid) : '')));
+    e.addEventListener('hello', (m) => { seen = Date.now(); try { sid = JSON.parse(m.data).sid; gotSid(); } catch {} UI.offline(false); });
+    e.addEventListener('ping', () => { seen = Date.now(); });
+    e.addEventListener('bye', () => { gone = true; e.close(); UI.offline(false); UI.kicked(); });
+    e.onmessage = (m) => {
+      seen = Date.now();
       let msg;
       try { msg = JSON.parse(m.data); } catch { return; }
       if (msg && Array.isArray(msg.ops)) onMessage(msg);
     };
-    es.onerror = () => { if (es.readyState === 2) return; es.close(); setTimeout(connect, 1000); };
+    e.onerror = () => { if (e === es) again(1000); };
   };
+  // 폰이나 서버가 잠들었다 깨면 끊긴 줄도 모르고 옛 화면에 머문다. 신호가 멎었거나 화면을 다시 켜면 물어보고, 답이 없으면 새로 잇는다.
+  let asking = false;
+  const check = async () => {
+    if (gone || !es || !sid || asking) return;
+    asking = true;
+    const e = es;
+    const r = await fetch('/__parlor/alive', { method: 'POST', headers: H(), signal: AbortSignal.timeout(2500) }).catch(() => null);
+    asking = false;
+    if (e === es && r?.status !== 204) again(0);
+  };
+  setInterval(() => { if (!document.hidden && Date.now() - seen > 35000) again(0); }, 5000);
+  // 다른 기기가 가져간 화면도, 이 기기를 다시 켜면 묻지 않고 이어받는다
+  document.addEventListener('visibilitychange', () => { if (document.hidden) return; if (gone) location.reload(); else check(); });
+  addEventListener('online', check);
+  stale = check;
   connect();
 })();

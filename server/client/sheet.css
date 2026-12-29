@@ -1,0 +1,33 @@
+/* 앱 화면 창(우리 것). 리스 화면의 모양과 스킨이 닿지 않는 곳에 그려서 언제든 되돌릴 수 있다 */
+:host{--bg:#2a2c37;--up:#3f424f;--fg:#f8f8f2;--soft:#b9bfd0;--line:#f8f8f21c;--key:#b9a8ff;--on:#1d1640}
+#gear,#veil{color:var(--fg);font:16px/1.45 'Pretendard Variable',Pretendard,'Apple SD Gothic Neo','Noto Sans KR',system-ui,sans-serif}
+:host([data-light]){--bg:#fff;--up:#fff;--fg:#0f172a;--soft:#586174;--line:#0f172a14;--key:#6d4aff;--on:#fff}
+*{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none!important}
+button,label,output{font:inherit;color:inherit;border:0;background:none}
+button{cursor:pointer}button:active,label:active{opacity:.6}
+:focus-visible{outline:2px solid var(--key);outline-offset:2px}
+svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;display:block}
+#gear{position:fixed;width:44px;height:44px;border-radius:22px;background:var(--bg);display:grid;place-items:center;pointer-events:auto}
+#veil{position:fixed;inset:0;background:#0009;pointer-events:auto;display:flex;align-items:flex-end;justify-content:center}
+section{width:100%;max-width:520px;max-height:min(88%,760px);overflow-y:auto;overscroll-behavior:contain;background:var(--bg);border-radius:30px 30px 0 0;padding:0 20px calc(24px + env(safe-area-inset-bottom,0px));scrollbar-width:none;animation:up .22s cubic-bezier(.2,.8,.2,1)}
+@keyframes up{from{transform:translateY(40px);opacity:0}}
+@media (prefers-reduced-motion:reduce){section{animation:none}}
+@media (min-width:700px){#veil{align-items:center}section{border-radius:30px}}
+header{position:sticky;top:0;z-index:1;display:flex;align-items:center;gap:4px;background:var(--bg);padding:14px 0 10px}
+h2{flex:1;font-size:20px;line-height:44px;font-weight:700}
+h3{font-size:14px;font-weight:600;color:var(--soft);margin:20px 0 8px}
+.x{width:44px;height:44px;display:grid;place-items:center;border-radius:22px}.x[data-do=close]{margin-right:-10px}.x[data-do=main]{margin-left:-10px}
+.seg{display:flex;padding:4px;border-radius:26px;background:var(--line)}
+.seg button{flex:1 1 auto;min-height:44px;padding:0 10px;border-radius:22px;color:var(--soft);font-weight:600;font-size:15px;white-space:nowrap}
+.seg [aria-checked=true]{background:var(--key);color:var(--on)}
+.row{display:flex;align-items:center;gap:8px;min-height:56px}.row>span:first-child{flex:1;min-width:0;overflow-wrap:anywhere}.row small{display:block;color:var(--soft);font-size:13px}
+.row .seg{flex:none}.row .seg button{min-height:40px;font-size:14px;padding:0 14px}
+output{min-width:56px;text-align:center;font-variant-numeric:tabular-nums}
+.step{width:44px;height:44px;border-radius:22px;background:var(--line);font-size:20px}
+.pill{min-height:44px;padding:0 18px;border-radius:22px;background:var(--line);font-weight:600;font-size:15px;display:inline-flex;align-items:center;cursor:pointer;white-space:nowrap}
+.line{display:block;width:100%;min-height:52px;text-align:left;font-size:17px}
+.err{color:#ff9d94;padding:8px 0}:host([data-light]) .err{color:#b3261e}
+.qr{background:#fff;border-radius:24px;padding:18px;width:min(280px,78vw);margin:8px auto 0}.qr svg{width:100%;height:auto;fill:#000;stroke:none}
+.code{text-align:center;font:700 34px/1.2 ui-monospace,Menlo,'Roboto Mono',monospace;letter-spacing:.06em;margin:18px 0 6px}
+.sub{text-align:center;color:var(--soft);font-size:15px}

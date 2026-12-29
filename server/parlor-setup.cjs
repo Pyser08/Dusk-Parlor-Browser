@@ -9,7 +9,7 @@
 "use strict";
 const fs = require("node:fs");
 const path = require("node:path");
-const { execFileSync } = require("node:child_process");
+const { execFileSync, spawnSync } = require("node:child_process");
 const { findChrome, downloadChrome, checkChrome, installLinuxLibs } = require("./chrome-get.cjs");
 
 const say = (...a) => console.log("[parlor]", ...a);
@@ -54,7 +54,11 @@ async function main() {
 
   say("끝났어요.");
   say(`  리스(PC): http://<서버>:${conf.port}/`);
-  say(`  미러(폰): http://<서버>:${conf.port}/__parlor/   (처음 한 번 리스 비밀번호, 서버 Chrome은 미러 화면에서 리스 로그인 한 번)`);
+  say(`  폰: Dusk Parlor 앱으로 아래 QR을 비추거나, 브라우저로 http://<서버>:${conf.port}/__parlor/pair 를 열어 코드를 넣어 주세요.`);
+  if (!pm2) return say("  QR은 위의 실행 파일로 켜면 나와요. 나중에 기기를 더 연결할 때는 폰의 '화면 설정 → 다른 기기 연결'에서도 만들 수 있어요.");
+  // 방금 켠 미러가 뜨기를 기다렸다가 QR과 코드를 보여 준다
+  const r = spawnSync(process.execPath, [path.join(__dirname, "src", "pair-cli.mjs")], { stdio: "inherit", env: { ...process.env, PARLOR_PROFILE: path.join(__dirname, "data", "profile"), PARLOR_WAIT: "90" } });
+  if (r.status) say("아직 켜지는 중이에요. 잠시 뒤 Dusk-Parlor 폴더의 connect 파일을 실행하면 QR이 나와요.");
 }
 
 function findPm2() {
@@ -78,7 +82,8 @@ function registerPm2(pm2, conf, chrome, risuRoot) {
   const eco = path.join(__dirname, "data", "pm2.config.cjs");
   fs.mkdirSync(path.dirname(eco), { recursive: true });
   const app = {
-    name: "dusk-parlor", script: path.join(__dirname, "src", "cli.mjs"), cwd: __dirname, interpreter: process.execPath,
+    // 경로에 빈칸이 있으면 pm2가 파일이 아니라 명령어로 여긴다 → 이 폴더에서 본 짧은 이름으로 적는다
+    name: "dusk-parlor", script: "src/cli.mjs", cwd: __dirname, interpreter: process.execPath,
     autorestart: true, restart_delay: 3000, max_memory_restart: "3G",
     env: { PARLOR_TARGET: `http://127.0.0.1:${conf.risuPort}`, PARLOR_PORT: String(conf.port), PARLOR_HOST: "0.0.0.0", CHROME_BIN: chrome, PARLOR_PROFILE: path.join(__dirname, "data", "profile"), PARLOR_DUSK: conf.dusk === false ? "0" : "1" },
   };

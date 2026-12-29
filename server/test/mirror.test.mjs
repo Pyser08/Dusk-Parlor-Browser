@@ -2,6 +2,8 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import https from 'node:https';
+import { qr } from '../src/qr.mjs';
 import zlib from 'node:zlib';
 import net from 'node:net';
 import { createHash } from 'node:crypto';
@@ -35,7 +37,7 @@ const FIXTURE = `<!doctype html><html class="dark"><head>
 <script>window.__fixtureRan = 1</script>
 </head><body>
 <div id="io" style="display:flex;flex-wrap:wrap;gap:4px;align-items:flex-start">
-<button id="pick">pick</button><span id="picked">-</span><button id="pickjs">pickjs</button>
+<button id="pick">pick</button><span id="picked">-</span><button id="pickjs">pickjs</button><button id="pickf">초점 파일</button>
 <button id="save">save</button>
 <button id="copy">copy</button>
 <ul id="dl" style="list-style:none;padding:0;margin:0;width:200px">
@@ -85,6 +87,18 @@ pick.onclick = () => {
   inp.type = 'file';
   inp.accept = '.txt';
   inp.onchange = async () => { const f = inp.files[0]; picked.textContent = f.name + ':' + (await f.text()); };
+  inp.click();
+};
+// 리스처럼 창이 초점을 받으면 취소로 치는 파일 칸
+pickf.onclick = () => {
+  const inp = document.createElement('input');
+  inp.type = 'file';
+  let end = false;
+  const fin = (t) => { if (end) return; end = true; removeEventListener('focus', back); inp.remove(); picked.textContent = t; };
+  const back = () => setTimeout(() => { if (!inp.files.length) fin('취소됨'); }, 50);
+  inp.onchange = () => fin('받음:' + inp.files[0].name);
+  document.body.append(inp);
+  addEventListener('focus', back, { once: true });
   inp.click();
 };
 // 리수 플러그인 가져오기처럼 .js 파일 창
@@ -254,7 +268,7 @@ before(async () => {
     sock.pipe(sock);
   });
   await new Promise((r) => fixture.listen(0, '127.0.0.1', r));
-  mirror = await startMirror({ target: `http://127.0.0.1:${fixture.address().port}/`, port: 0, host: '127.0.0.1', dusk: { url: `http://127.0.0.1:${fixture.address().port}/dusk.js` } });
+  mirror = await startMirror({ target: `http://127.0.0.1:${fixture.address().port}/`, port: 0, host: '127.0.0.1', find: false, dusk: { url: `http://127.0.0.1:${fixture.address().port}/dusk.js` } });
   phone = await launchChrome();
   phoneCdp = await CDP.connect(phone.wsUrl);
   tab = await openPage(phoneCdp);
@@ -266,7 +280,7 @@ before(async () => {
   await tab.send('Page.navigate', { url: `http://127.0.0.1:${mirror.port}/__parlor/` });
   // 처음엔 리수 비밀번호를 묻는다
   await waitFor(`!!document.querySelector('#pw')`);
-  await evalOn(`document.querySelector('#pw').value = 'pw'; document.querySelector('#f').requestSubmit()`);
+  await evalOn(`document.querySelector('#pw').value = 'pw'; document.querySelector('#f2').requestSubmit()`);
   // 로그인이 안 되면 여기서 바로 멈춘다(뒤 시험이 하나씩 시간 초과될 때까지 기다리지 않게)
   await waitFor(`!!document.querySelector('#b')`, 15000);
 });
@@ -411,9 +425,28 @@ test('파일 가져오기: 서버의 파일 창 대신 폰에서 고른 파일�
   await waitFor(`document.querySelector('#picked').textContent === 'parlor-a.txt:안녕 파일'`);
 });
 
-test('처음 접속하면 Dusk Atelier 설치 안내가 뜨고, "다시 안 보기"를 누르면 다시 안 뜸', async () => {
+test('파일을 고르는 사이 창이 초점을 받아도 취소되지 않고, 정말 취소하면 리스가 앎', async () => {
+  const boxInput = ui('input[type=file]');
+  await tap('#pickf');
+  await waitFor(`!!${boxInput}`);
+  await mirror.evaluate(`window.dispatchEvent(new Event('focus'))`);
+  await new Promise((r) => setTimeout(r, 200));
+  const file = path.join(os.tmpdir(), 'parlor-a.txt');
+  writeFileSync(file, '안녕 파일');
+  const { result } = await tab.send('Runtime.evaluate', { expression: boxInput });
+  await tab.send('DOM.getDocument');
+  await tab.send('DOM.setFileInputFiles', { files: [file], objectId: result.objectId });
+  await waitFor(`document.querySelector('#picked').textContent === '받음:parlor-a.txt'`);
+  await waitFor(`!${boxInput}`);
+  await tap('#pickf');
+  await waitFor(`!!${boxInput}`);
+  await evalOn(`${ui('#file .x')}.click()`);
+  await waitFor(`document.querySelector('#picked').textContent === '취소됨'`);
+});
+
+test('처음 접속하면 Dusk Atelier 설치 안내가 뜨고, 닫으면 다시 안 뜸', async () => {
   await waitFor(`!!${ui('#duskhint')}`);
-  await evalOn(`${ui('#duskhint .never')}.click()`);
+  await evalOn(`${ui('#duskhint .x')}.click()`);
   await waitFor(`!${ui('#duskhint')}`);
   await new Promise((r) => setTimeout(r, 300));
   await tab.send('Page.reload');
@@ -448,6 +481,7 @@ test('파일 내보내기: 서버에서 받은 파일을 폰에서 받을 수 �
 });
 
 test('복사: 서버에서 복사한 글이 폰으로 옴', async () => {
+  await evalOn(`${ui('#list')}.replaceChildren()`); // 앞 시험이 띄운 '파일 받기' 상자가 단추를 가리지 않게
   await tap('#copy');
   await waitFor(`(${ui('#clip')}?.textContent || '').includes('복사-123')`);
 });
@@ -590,6 +624,57 @@ test('미러는 리수 비밀번호를 물어보고, 맞으면 기억함', async
   assert.match(await (await fetch(base + '/__parlor/', { headers: { cookie } })).text(), /mirror\.js/);
 });
 
+test('8자리 코드로 한 번만 연결되고, 틀리면 잠깐 막히고, 연결을 끊을 수 있음', async () => {
+  const base = `http://127.0.0.1:${mirror.port}`;
+  const send = (path, body, h) => fetch(base + '/__parlor/' + path, { method: 'POST', headers: { 'content-type': 'application/json', ...h }, body: JSON.stringify(body) });
+  assert.equal((await send('pair/new', {})).status, 401); // 연결 안 된 기기는 코드를 못 만든다
+  const c = await loginCookie();
+  const made = await (await send('pair/new', {}, { cookie: c })).json();
+  assert.match(made.code, /^[2-9A-HJ-NP-Z]{8}$/);
+  assert.match(made.url, new RegExp(`/__parlor/pair#${made.code}\\.[\\w-]{22}$`));
+  assert.match(made.svg, /^<svg/);
+  assert.equal((await send('pair', { code: 'ZZZZZZZZ' })).status, 401);
+  assert.equal((await send('pair', { code: made.code })).status, 429);
+  await new Promise((r) => setTimeout(r, 1100));
+  // 소문자와 띄어쓰기도 받는다
+  const r = await send('pair', { code: made.code.toLowerCase().replace(/^(.{4})/, '$1 '), app: 1, name: '시험 폰' });
+  assert.equal(r.status, 200);
+  const got = await r.json();
+  assert.ok(got.key && got.id && got.pin && got.lan);
+  const mine = { cookie: `parlor_session=${got.key}` };
+  assert.match(await (await fetch(base + '/__parlor/', { headers: mine })).text(), /mirror\.js/);
+  assert.equal((await send('pair', { code: made.code })).status, 401); // 두 번은 안 된다
+  const { list } = await (await fetch(base + '/__parlor/devices', { headers: mine })).json();
+  const me = list.find((d) => d.me);
+  assert.equal(me.name, '시험 폰');
+  assert.ok(!JSON.stringify(list).includes(got.key)); // 목록에 열쇠가 새지 않는다
+  assert.equal((await send('devices/cut', { id: me.id }, mine)).status, 204);
+  assert.equal((await fetch(base + '/__parlor/stream', { headers: mine })).status, 401);
+});
+
+test('같은 포트에서 암호화 연결을 받고, 인증서 지문이 QR의 것과 같음', async () => {
+  const c = await loginCookie();
+  const { url } = await (await fetch(`http://127.0.0.1:${mirror.port}/__parlor/pair/new`, { method: 'POST', headers: { cookie: c } })).json();
+  const got = await new Promise((ok, no) => {
+    const rq = https.get({ host: '127.0.0.1', port: mirror.port, path: '/__parlor/', headers: { cookie: c }, rejectUnauthorized: false, agent: false }, (r) => {
+      const raw = r.socket.getPeerCertificate().raw; let b = '';
+      r.on('data', (d) => { b += d; }).on('end', () => ok({ b, pin: createHash('sha256').update(raw).digest().subarray(0, 16).toString('base64url') }));
+    });
+    rq.on('error', no);
+  });
+  assert.match(got.b, /mirror\.js/);
+  assert.equal(got.pin, url.split('.').pop());
+});
+
+test('QR 그림: 크기와 찾기 무늬가 맞고, 너무 긴 글은 거절', () => {
+  const m = qr('http://192.168.0.13:7777/__parlor/pair#K7P2M9XQ.abcdefghijklmnopqrstuv');
+  assert.equal(m.length, 37);
+  for (const [x, y] of [[0, 0], [30, 0], [0, 30]]) assert.equal(m[y].slice(x, x + 7).map(Number).join(''), '1111111');
+  // ZXing으로 읽어 확인한 그림과 같아야 한다
+  assert.equal(createHash('sha1').update(m.flat().map(Number).join('')).digest('hex'), '74515750d474fa030ed1284c5b1515f72fb0ce46');
+  assert.throws(() => qr('x'.repeat(300)));
+});
+
 test('/__parlor 밖의 주소는 리수로 그대로 넘어감(POST 본문 포함), 로그인 안 한 사람에겐 서버 쿠키를 안 붙임', async () => {
   const base = `http://127.0.0.1:${mirror.port}`;
   const r = await (await fetch(base + '/echo', { method: 'POST', body: 'hello', headers: { cookie: 'mine=1' } })).json();
@@ -648,6 +733,22 @@ test('다른 폰이 접속하면 이전 폰은 멈추고, "여기서 다시 열�
   } finally {
     await phoneCdp.send('Target.closeTarget', { targetId }).catch(() => {});
   }
+});
+
+test('화면 연결이 잠깐 끊긴 폰의 입력은 받고, 모르는 폰의 입력은 받지 않음', async () => {
+  const cookie = await loginCookie();
+  const at = async (p, sid) => (await fetch(`http://127.0.0.1:${mirror.port}/__parlor/${p}`, { method: 'POST', headers: { cookie, 'content-type': 'application/json', 'x-parlor-sid': sid }, body: '{}' })).status;
+  const ac = new AbortController();
+  const r = await fetch(`http://127.0.0.1:${mirror.port}/__parlor/stream`, { headers: { cookie }, signal: ac.signal });
+  const sid = JSON.parse(new TextDecoder().decode((await r.body.getReader().read()).value).match(/data: (.+)/)[1]).sid;
+  assert.equal(await at('alive', sid), 204);
+  ac.abort(); // 앱이 뒤로 가거나 와이파이가 바뀐 것처럼 끊는다
+  for (let i = 0; i < 40 && (await at('alive', sid)) === 204; i++) await new Promise((r) => setTimeout(r, 50));
+  assert.equal(await at('alive', sid), 409);
+  assert.equal(await at('resnap', sid), 204);
+  assert.equal(await at('resnap', 'x'), 409);
+  await tab.send('Page.reload');
+  await waitFor(`!!document.querySelector('#b')`);
 });
 
 test('nginx 같은 앞단 서버가 화면 스트림을 모아 두지 않도록 알림', async () => {

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 아치 창문 너머로 지는 해 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+  <path android:strokeColor="#ffffff" android:strokeWidth="4" android:strokeLineJoin="round" android:pathData="M36,76 V50 A18,18 0 0 1 72,50 V76 Z"/>
+  <path android:fillColor="#ffc37d" android:pathData="M44,66 A10,10 0 0 1 64,66 Z"/>
+  <path android:strokeColor="#b9a8ff" android:strokeWidth="3" android:strokeLineCap="round" android:pathData="M44,71 H64"/>
+</vector>

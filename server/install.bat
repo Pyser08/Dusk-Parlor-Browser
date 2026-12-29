@@ -6,6 +6,13 @@ if not defined DUSK_PARLOR_REPO set DUSK_PARLOR_REPO=https://github.com/Pyser08/
 if not defined DUSK_PARLOR_REF set DUSK_PARLOR_REF=mirror
 if not defined DUSK_PARLOR_ARCHIVE set DUSK_PARLOR_ARCHIVE=%DUSK_PARLOR_REPO%/archive/refs/heads/%DUSK_PARLOR_REF%.tar.gz
 
+rem 폴더째 넣었으면(리스 폴더\Dusk-Parlor\) 받지 않고 바로 설치
+if exist "parlor-setup.cjs" if exist "..\server\node\server.cjs" (
+  if exist "..\bin\node.exe" ("..\bin\node.exe" parlor-setup.cjs %*) else (node parlor-setup.cjs %*)
+  pause
+  exit /b
+)
+
 if not exist "server\node\server.cjs" (echo [실패] 리스 폴더가 아니에요. server\node\server.cjs가 있는 폴더에 넣어 주세요. & pause & exit /b 1)
 set "NODE="
 if exist "%~dp0bin\node.exe" set "NODE=%~dp0bin\node.exe"

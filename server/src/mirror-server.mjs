@@ -1,4 +1,5 @@
 import http from 'node:http';
+import https from 'node:https';
 import { readFileSync, readdirSync, mkdtempSync, mkdirSync, createWriteStream, createReadStream, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,14 +14,25 @@ import { fileURLToPath } from 'node:url';
 import { CDP, openPage, session } from './cdp.mjs';
 import { launchChrome } from './chrome.mjs';
 import { createShrinker } from './images.mjs';
+import { answerFinders, createCodes, createDevices, identity, lanAddresses } from './pair.mjs';
+import { qrSvg } from './qr.mjs';
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 // PARLOR_PAINT=1이면 서버 화면도 그린다(서버 화면을 캡처해 문제를 찾을 때)
 const AGENT = (process.env.PARLOR_PAINT ? 'window.__parlorPaint = 1;\n' : '') + readFileSync(here('./agent.js'), 'utf8');
 const CLIENT_HTML = readFileSync(here('../client/index.html'));
-const CLIENT_JS = readFileSync(here('../client/mirror.js'));
+// 폰이 받는 코드 한 벌: 미러 + 새 화면(view.js 안에 view.css를 넣음). 파일이 바뀌면 다시 묶는다.
+const PARTS = ['../client/mirror.js', '../client/view.js', '../client/view.css', '../client/sheet.css'].map(here);
+let bundle = null;
+function clientJs() {
+  const at = PARTS.map((f) => statSync(f).mtimeMs).join();
+  if (bundle?.at === at) return bundle;
+  const [mirror, view, css, sheet] = PARTS.map((f) => readFileSync(f, 'utf8'));
+  const small = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\s*\n\s*/g, '\n').trim();
+  const js = Buffer.from(mirror + '\n' + view.replace("'__VIEW_CSS__'", () => JSON.stringify(small(css))).replace('__SHEET_CSS__', () => small(sheet)));
+  return (bundle = { at, js, gz: zlib.gzipSync(js, { level: 9 }), tag: `"${createHash('sha256').update(js).digest('base64url').slice(0, 16)}"` });
+}
 const LOGIN_HTML = readFileSync(here('../client/login.html'));
-const CLIENT_JS_GZ = zlib.gzipSync(CLIENT_JS);
 // 폰 데이터를 아끼려고 글로 된 것은 압축해 보낸다
 const TEXTY = /^(text\/|application\/(json|javascript|xml|manifest\+json)|image\/svg)/i;
 const canGzip = (req) => /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''));
@@ -42,6 +54,7 @@ export async function startMirror(o) {
   await page.send('Performance.enable').catch(() => {}); // 상태 페이지의 메모리·노드 수
   const clients = new Set();
   let current = null; // 지금 탭을 쓰는 폰 { sid, res }
+  let owner = '';     // 마지막으로 탭을 쓴 폰의 sid. 화면 연결이 잠깐 끊겨도(앱이 뒤로 감·와이파이 바뀜) 이 폰의 입력은 받는다
   const bye = (c) => { clients.delete(c.res); c.res.end('event: bye\ndata: {}\n\n'); };
 
   // 서버 → 폰 메시지: { f: 프레임 키, ops: [...] }. 최상위 프레임 키는 'top'.
@@ -232,13 +245,16 @@ export async function startMirror(o) {
   let nextChooser = 1;
   async function onFileChooser(sess, p) {
     let accept = '';
+    let done = async () => {};
     try {
       const { object } = await sess.send('DOM.resolveNode', { backendNodeId: p.backendNodeId });
-      const r = await sess.send('Runtime.callFunctionOn', { objectId: object.objectId, functionDeclaration: 'function () { return this.accept || ""; }', returnByValue: true });
+      const call = (fn, ...args) => sess.send('Runtime.callFunctionOn', { objectId: object.objectId, functionDeclaration: fn, arguments: args.map((value) => ({ value })), returnByValue: true });
+      const r = await call('function () { return (this.ownerDocument.defaultView.__parlor?.pick(this) ?? this.accept) || ""; }');
       accept = r.result.value || '';
+      done = (cancel) => call('function (c) { this.ownerDocument.defaultView?.__parlor?.picked(this, c); }', cancel).catch(() => {});
     } catch {}
     const id = String(nextChooser++);
-    choosers.set(id, { sess, backendNodeId: p.backendNodeId, multiple: p.mode === 'selectMultiple', accept });
+    choosers.set(id, { sess, backendNodeId: p.backendNodeId, multiple: p.mode === 'selectMultiple', accept, done });
     dbg('파일 창', id, p.mode, accept);
     // 플러그인 가져오기(.js)라면 폰에 'Dusk Atelier 최신판 넣기' 버튼도 준다
     const dusk = !!o.dusk && /\.js\b|javascript/i.test(accept);
@@ -262,6 +278,7 @@ export async function startMirror(o) {
     writeFileSync(file, Buffer.from(await r.arrayBuffer()));
     choosers.delete(id);
     await enqueue(() => c.sess.send('DOM.setFileInputFiles', { files: [file], backendNodeId: c.backendNodeId }));
+    await c.done(false);
     state.duskHintDone = true;
     saveState();
     return true;
@@ -351,7 +368,9 @@ export async function startMirror(o) {
   async function handleEvent(ev) {
     const i = Number(ev.i) | 0;
     const key = typeof ev.f === 'string' && frames.has(ev.f) ? ev.f : 'top';
-    if (ev.type === 'click') {
+    if (ev.type === 'dismiss') {
+      await evaluate('__parlor.dismiss()', key);
+    } else if (ev.type === 'click') {
       const fx = Number.isFinite(+ev.fx) ? +ev.fx : 'undefined';
       const fy = Number.isFinite(+ev.fy) ? +ev.fy : 'undefined';
       const local = await evaluate(`__parlor.point(${i}, ${fx}, ${fy})`, key);
@@ -403,7 +422,9 @@ export async function startMirror(o) {
       await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: p.x, y: p.y, button: 'right', buttons: 2, clickCount: 1 });
       await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: p.x, y: p.y, button: 'right', buttons: 0, clickCount: 1 });
     } else if (ev.type === 'drag') {
-      const p = await toTop(key, { x: +ev.x || 0, y: +ev.y || 0 });
+      // 폰과 서버의 배치가 다를 수 있으니, 손가락 밑의 요소(i)와 그 안의 자리로 서버 좌표를 찾는다
+      const at = i && await evaluate(`__parlor.spot(${i}, ${+ev.fx || 0}, ${+ev.fy || 0})`, key);
+      const p = await toTop(key, at || { x: +ev.x || 0, y: +ev.y || 0 });
       if (!p) return;
       const send = (type, extra = {}) => page.send('Input.dispatchMouseEvent', { type, x: p.x, y: p.y, button: 'left', ...extra });
       const dragEvent = (type) => page.send('Input.dispatchDragEvent', { type, x: p.x, y: p.y, data: drag.data });
@@ -428,7 +449,7 @@ export async function startMirror(o) {
         await send('mouseReleased', { buttons: 0, clickCount: 1 });
       }
     } else if (ev.type === 'input' || ev.type === 'change' || ev.type === 'scroll') {
-      await evaluate(`__parlor.apply(${JSON.stringify({ type: ev.type, i, v: String(ev.v ?? ''), k: !!ev.k, x: +ev.x || 0, y: +ev.y || 0 })})`, key);
+      await evaluate(`__parlor.apply(${JSON.stringify({ type: ev.type, i, v: String(ev.v ?? ''), k: !!ev.k, x: +ev.x || 0, y: +ev.y || 0, ry: Number.isFinite(ev.ry) ? ev.ry : undefined })})`, key);
     }
   }
 
@@ -494,14 +515,27 @@ export async function startMirror(o) {
   // ── 미러 로그인: 리수 비밀번호를 리수 서버(/api/login)에 물어 확인하고, 맞으면 이 기기를 기억한다 ──
   // 서버 Chrome은 리수에 로그인된 채 남으므로, 미러에 들어오는 사람은 따로 확인해야 한다.
   const sessionFile = o.sessionFile ?? (o.userDataDir ? path.join(o.userDataDir, 'parlor-sessions.json') : null);
-  const sessions = new Set();
-  try { for (const t of JSON.parse(readFileSync(sessionFile, 'utf8'))) sessions.add(t); } catch {}
-  const saveSessions = () => { if (sessionFile) try { writeFileSync(sessionFile, JSON.stringify([...sessions])); } catch {} };
+  const devices = createDevices(sessionFile);
+  const codes = createCodes({ ttl: o.codeTtl });
+  const me = identity(o.userDataDir ? path.join(o.userDataDir, 'parlor-id.json') : null);
   const sessionOf = (req) => (req.headers.cookie || '').match(/(?:^|;\s*)parlor_session=([A-Za-z0-9_-]+)/)?.[1];
-  const loggedIn = (req) => sessions.has(sessionOf(req));
+  const loggedIn = (req) => devices.has(sessionOf(req));
+  const cookieOf = (key, req) => `parlor_session=${key}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000${req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : ''}`;
+  const deviceName = (req) => { const u = String(req.headers['user-agent'] || ''); return (/iPhone|iPad/.exec(u)?.[0] || (/Android/.test(u) ? 'Android' : /Mac OS/.test(u) ? 'Mac' : /Windows/.test(u) ? 'Windows' : /Linux/.test(u) ? 'Linux' : '이름 없는')) + ' 브라우저'; };
+  let risuName = '리스';
+  const serverInfo = () => ({ id: me.id, name: `${risuName} · ${os.hostname().replace(/\.(local|lan|home)$/i, '')}`, port: server.address()?.port, pin: me.pin });
+  // 앱이 차례로 시도할 주소들. 도메인(앞단 서버)으로 들어왔으면 그 주소도 준다
+  const routes = (req) => {
+    const via = String(req?.headers['x-forwarded-host'] || req?.headers.host || '').split(',')[0].trim();
+    const web = via && !net.isIP(via.replace(/:\d+$/, '')) && !/^(localhost|\[)/.test(via) && req.headers['x-forwarded-proto'] === 'https' ? [`https://${via}`] : [];
+    return { web, lan: lanAddresses().map((a) => `${a}:${server.address().port}`) };
+  };
+  // 이 컴퓨터에서 코드를 만들 때 쓰는 열쇠(node src/pair-cli.mjs). 파일을 읽을 수 있는 사람만 만들 수 있다
+  const localKey = randomBytes(24).toString('base64url');
+  const localFile = o.userDataDir ? path.join(o.userDataDir, 'parlor-local.json') : null;
   let lastFail = 0;
   async function checkPassword(typed) {
-    // 반환: 'ok' | 'wrong' | 'error'. 리수에 비밀번호가 없으면(Password not set) 확인 없이 통과.
+    // 반환: 'ok' | 'wrong' | 'unset'(리스에 비밀번호가 없음) | 'error'
     // 리수 화면은 친 비밀번호를 그대로 보내지 않고 리수 서버의 /api/crypto로 해시(SHA-256 hex)한 값을 보낸다 → 똑같이 한다.
     // /api/crypto가 없는 호스트면 여기서 SHA-256을 계산한다.
     let password = '';
@@ -514,7 +548,7 @@ export async function startMirror(o) {
     if (!r) return 'error';
     const j = await r.json().catch(() => ({}));
     if (r.ok && j.status === 'success') return 'ok';
-    if (/not set/i.test(j.error || '')) return 'ok';
+    if (/not set/i.test(j.error || '')) return 'unset'; // 비밀번호가 없는 리스에는 코드로만 연결한다
     if (r.status === 400 || r.status === 401 || r.status === 403) return 'wrong';
     return 'error';
   }
@@ -602,7 +636,7 @@ export async function startMirror(o) {
     up.on('error', end); sock.on('error', end);
   }
 
-  const server = http.createServer(async (req, res) => {
+  const handler = async (req, res) => {
     const url = new URL(req.url, 'http://x');
     try {
       const p = url.pathname;
@@ -612,11 +646,26 @@ export async function startMirror(o) {
         // 마구 대입 막기: 틀린 뒤 1초 동안은 다시 확인하지 않음
         if (Date.now() - lastFail < 1000) { res.writeHead(429).end(); return; }
         const v = await checkPassword(String(d.password ?? ''));
-        if (v !== 'ok') { if (v === 'wrong') lastFail = Date.now(); res.writeHead(v === 'wrong' ? 401 : 502).end(); return; }
-        const t = randomBytes(24).toString('base64url');
-        sessions.add(t);
-        saveSessions();
-        res.writeHead(204, { 'Set-Cookie': `parlor_session=${t}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000` }).end();
+        if (v !== 'ok') { if (v === 'wrong') lastFail = Date.now(); res.writeHead(v === 'wrong' ? 401 : v === 'unset' ? 403 : 502).end(); return; }
+        res.writeHead(204, { 'Set-Cookie': cookieOf(devices.add(deviceName(req)), req) }).end();
+        return;
+      }
+      const json = (v, h) => res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...h }).end(JSON.stringify(v));
+      if (p === '/__parlor/pair') {
+        if (req.method !== 'POST') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }).end(LOGIN_HTML); return; }
+        const d = await readJson(req).catch(() => ({}));
+        const v = codes.use(d.code);
+        if (v !== 'ok') { res.writeHead(v === 'wait' ? 429 : 401).end(); return; }
+        const key = devices.add(d.name || deviceName(req));
+        // 앱은 열쇠를 스스로 간직하고, 브라우저는 쿠키로만 받는다
+        json(d.app ? { ...serverInfo(), key, ...routes(req) } : { ok: 1 }, { 'Set-Cookie': cookieOf(key, req) });
+        return;
+      }
+      if (p === '/__parlor/pair/new' && req.method === 'POST' && (loggedIn(req) || req.headers['x-parlor-key'] === localKey)) {
+        const { code, ttl } = codes.make();
+        const r = routes(req);
+        const url = `${r.web[0] || `http://${r.lan[0] || `127.0.0.1:${server.address().port}`}`}/__parlor/pair#${code}.${me.pin}`;
+        json({ code, ttl, url, svg: qrSvg(url), name: serverInfo().name });
         return;
       }
       if (!loggedIn(req)) {
@@ -624,11 +673,22 @@ export async function startMirror(o) {
         else res.writeHead(401, { 'content-type': 'text/plain; charset=utf-8' }).end('로그인이 필요해요');
         return;
       }
+      if (p === '/__parlor/devices') { json({ list: devices.list(sessionOf(req)) }); return; }
+      if (p === '/__parlor/devices/cut' && req.method === 'POST') {
+        const key = devices.cut(String((await readJson(req)).id));
+        if (key && current?.key === key) { owner = ''; current.res.end(); }
+        res.writeHead(key ? 204 : 404).end();
+        return;
+      }
       if (p === '/__parlor/' || p === '/__parlor') {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }).end(CLIENT_HTML);
       } else if (p === '/__parlor/mirror.js') {
+        // 바뀌지 않았으면 다시 받지 않게 한다(앱을 열 때마다 확인만 함)
+        const b = clientJs();
         const gz = canGzip(req);
-        res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store', ...(gz ? { 'content-encoding': 'gzip' } : {}) }).end(gz ? CLIENT_JS_GZ : CLIENT_JS);
+        const h = { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'private, no-cache', etag: b.tag, vary: 'accept-encoding' };
+        if (req.headers['if-none-match'] === b.tag) res.writeHead(304, h).end();
+        else res.writeHead(200, { ...h, ...(gz ? { 'content-encoding': 'gzip' } : {}) }).end(gz ? b.gz : b.js);
       } else if (p === '/__parlor/stream') {
         // nginx 등 앞단 서버 뒤에 있어도 바로바로 가도록: 버퍼링 끄기(X-Accel-Buffering)·앞단에서 다시 압축하지 않기(no-transform).
         // 앞단 서버가 없으면 그냥 무시되는 헤더라 늘 붙인다.
@@ -638,17 +698,23 @@ export async function startMirror(o) {
         const old = url.searchParams.get('sid');
         if (old && current && current.sid !== old) { out.end('event: bye\ndata: {}\n\n'); return; }
         if (current && current.sid !== old) bye(current);
-        const me = { sid: old || randomBytes(9).toString('base64url'), res: out };
-        current = me;
-        out.write(`event: hello\ndata: ${JSON.stringify({ sid: me.sid })}\n\n`);
+        const mine = { sid: old || randomBytes(9).toString('base64url'), res: out, key: sessionOf(req) };
+        current = mine;
+        owner = mine.sid;
+        out.write(`event: hello\ndata: ${JSON.stringify({ sid: mine.sid })}\n\n`);
         if (o.dusk && !state.duskHintDone) out.write(`data: ${JSON.stringify({ f: 'top', ops: [{ op: 'duskhint' }] })}\n\n`);
         clients.add(out);
-        const ping = setInterval(() => out.write(': ping\n\n'), 20000);
-        req.on('close', () => { clients.delete(out); clearInterval(ping); if (current === me) current = null; });
+        // 새로 연 화면에는 전에 띄운 '파일을 골라 주세요'가 없으니, 기다리던 것은 취소로 끝낸다
+        if (!old) for (const [id, c] of choosers) { choosers.delete(id); c.done(true); }
+        // 폰이 이 신호로 연결이 살아 있는지 안다(잠들거나 와이파이가 바뀌면 끊긴 줄 모르고 옛 화면에 머문다)
+        const ping = setInterval(() => out.write('event: ping\ndata: 1\n\n'), 15000);
+        req.on('close', () => { clients.delete(out); clearInterval(ping); if (current === mine) current = null; });
         enqueue(snapAll);
-      } else if (req.method === 'POST' && p.startsWith('/__parlor/') && (!current || req.headers['x-parlor-sid'] !== current.sid)) {
+      } else if (req.method === 'POST' && p.startsWith('/__parlor/') && (!owner || req.headers['x-parlor-sid'] !== owner)) {
         // 끊긴 폰(또는 아직 연결 전)의 입력은 받지 않는다
         res.writeHead(409).end();
+      } else if (p === '/__parlor/alive' && req.method === 'POST') {
+        res.writeHead(current?.sid === owner ? 204 : 409).end(); // 화면 연결까지 살아 있는지
       } else if (p === '/__parlor/event' && req.method === 'POST') {
         const ev = await readJson(req);
         const t0 = Date.now();
@@ -691,6 +757,7 @@ export async function startMirror(o) {
           }
           await enqueue(() => c.sess.send('DOM.setFileInputFiles', { files: c.multiple ? files : files.slice(0, 1), backendNodeId: c.backendNodeId }));
         }
+        if (c) await c.done(!!d.cancel);
         res.writeHead(204).end();
       } else if (p.startsWith('/__parlor/download/')) {
         const guid = decodeURIComponent(p.slice('/__parlor/download/'.length));
@@ -759,20 +826,46 @@ export async function startMirror(o) {
       if (!res.headersSent) res.writeHead(502).end(String(e.message));
       else res.end();
     }
-  });
+  };
 
-  server.on('upgrade', tunnel);
-  await new Promise((r) => server.listen(o.port ?? 7300, o.host ?? '0.0.0.0', r));
+  // 같은 포트에서 http와 암호화 연결(앱)을 함께 받는다. 첫 글자가 0x16이면 암호화 연결이다
+  const plain = http.createServer(handler);
+  const secure = https.createServer({ key: me.key, cert: me.cert, minVersion: 'TLSv1.2' }, handler);
+  for (const s of [plain, secure]) s.on('upgrade', tunnel);
+  secure.on('tlsClientError', () => {});
+  const socks = new Set();
+  const server = net.createServer((sock) => {
+    socks.add(sock);
+    sock.on('close', () => socks.delete(sock));
+    sock.on('error', () => sock.destroy());
+    const idle = setTimeout(() => sock.destroy(), 30000);
+    sock.once('data', (b) => {
+      clearTimeout(idle);
+      sock.pause();
+      sock.unshift(b);
+      (b[0] === 0x16 ? secure : plain).emit('connection', sock);
+      process.nextTick(() => sock.resume());
+    });
+    sock.once('close', () => clearTimeout(idle));
+  });
+  await new Promise((ok, no) => { server.once('error', no); server.listen(o.port ?? 7300, o.host ?? '0.0.0.0', ok); });
+  if (localFile) try { writeFileSync(localFile, JSON.stringify({ port: server.address().port, key: localKey }), { mode: 0o600 }); } catch {}
+  const stopFinders = o.find === false ? () => {} : answerFinders(serverInfo);
+fetch(target).then((r) => r.text()).then((t) => { const k = /<title>([^<]*)/i.exec(t)?.[1] || ''; risuName = /bard/i.test(k) ? 'RisuBard' : /pocket/i.test(k) ? 'PocketRisu' : /risu/i.test(k) ? 'RisuAI' : '리스'; }).catch(() => {});
 
   return {
     port: server.address().port,
+    get devices() { return devices.size; },
+    newCode: () => { const c = codes.make(); const r = routes(); return { ...c, url: `http://${r.lan[0] || '127.0.0.1:' + server.address().port}/__parlor/pair#${c.code}.${me.pin}` }; },
     page,
     get sid() { return current?.sid ?? ''; }, // 지금 탭을 쓰는 폰(시험용)
     evaluate: (expr) => evaluate(expr),
     async close() {
       for (const res of clients) res.end();
-      server.closeAllConnections?.();
-      await new Promise((r) => server.close(r));
+      stopFinders();
+      const closed = new Promise((r) => server.close(r));
+      for (const s of socks) s.destroy();
+      await closed;
       cdp.close();
       await chrome.close();
     },

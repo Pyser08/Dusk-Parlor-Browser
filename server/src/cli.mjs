@@ -1,5 +1,7 @@
+import { fileURLToPath } from 'node:url';
 import { startMirror } from './mirror-server.mjs';
 import { startFallback } from './fallback.mjs';
+import { show } from './pair-cli.mjs';
 
 const target = process.env.PARLOR_TARGET;
 if (!target) {
@@ -19,10 +21,11 @@ const opts = {
   target,
   port: Number(process.env.PARLOR_PORT || 7300),
   host: process.env.PARLOR_HOST || '0.0.0.0',
+  codeTtl: Number(process.env.PARLOR_CODE_TTL) || undefined, // 연결 코드가 살아 있는 시간(초). 기본 5분
   chromeBin: process.env.CHROME_BIN,
   // Dusk Atelier 안내·설치 버튼(PARLOR_DUSK=0이면 끔)
   dusk: process.env.PARLOR_DUSK === '0' ? null : { url: process.env.PARLOR_DUSK_URL || 'https://github.com/Pyser08/Dusk-Atelier/releases/latest/download/dusk_atelier.js' },
-  userDataDir: process.env.PARLOR_PROFILE || new URL('../.parlor-profile', import.meta.url).pathname,
+  userDataDir: process.env.PARLOR_PROFILE || fileURLToPath(new URL('../.parlor-profile', import.meta.url)),
 };
 
 // 미러를 켜지 못하면(Chrome이 안 뜨는 등) 리스로 넘기기만 하는 대체 서버로 포트를 지키고 1분마다 다시 시도한다.
@@ -40,6 +43,8 @@ for (;;) {
   }
 }
 console.log(`[parlor] ${target} 미러 중 → http://<서버>:${m.port}/__parlor/`);
+// 아직 연결한 기기가 없으면 바로 QR을 보여 준다. 나중에는 node src/pair-cli.mjs
+if (!m.devices) show(m.newCode());
 
 const stop = async () => { await m.close(); process.exit(0); };
 process.on('SIGINT', stop);
