@@ -22,8 +22,8 @@
 - 미러가 Chrome을 못 띄우면 원래 포트를 쥔 채 리스로 넘기기만 하고(`/__parlor/`는 안내 화면), 1분마다 다시 시도해요. 미러 문제로 리스가 끊기지 않아요.
 - **pm2가 있으면:** 리스(또는 Dusk Cellar 실행기)를 켜던 pm2 항목은 그대로 두고 포트만 7778로 옮긴 뒤, 미러를 따로 pm2 `dusk-parlor`로 7777에 등록해요. 미러는 리스가 응답할 때까지 기다렸다 켜져서 재부팅 때 순서가 섞여도 괜찮아요.
 - **pm2가 없으면(휴대용 등):** 리스 폴더에 `start_parlor.command`(맥)·`start_parlor.bat`(윈도우)·`start_parlor.sh`(리눅스)를 만들어요. 이걸로 켜면 리스(Cellar가 있으면 Cellar 실행기)가 7778, 미러가 7777로 함께 켜지고 함께 꺼져요. 미러만 죽으면 미러만 다시 켜요. Chrome이나 Node 22가 없으면 미러 없이 리스를 원래 포트로 켜요.
-- 옵션: `--no-pm2`, `--port 7777`, `--risu-port 7778`, `--no-dusk`(Dusk Atelier 안내·버튼 끄기). 설정은 `Dusk-Parlor/parlor.json`.
-- 결과: PC는 `http://<서버>:7777/`(리스 그대로), 폰은 `http://<서버>:7777/__parlor/`.
+- 옵션: `--no-pm2`, `--port 번호`(보통은 리스가 쓰던 포트를 저절로 이어받아요), `--risu-port 7778`, `--no-dusk`(Dusk Atelier 안내·버튼 끄기). 설정은 `Dusk-Parlor/parlor.json`.
+- 결과: PC는 `http://<서버>:<포트>/`(리스 그대로. RisuAI·PocketRisu는 6001, RisuBard는 7777), 폰은 `http://<서버>:<포트>/__parlor/`.
 - Dusk Cellar 실행기는 리스에 `PORT`를 그대로 넘겨서 함께 돌아요.
 
 - 폴더째(`server/`를 `Dusk-Parlor`라는 이름으로) 리스 폴더에 넣고 그 안의 설치 파일을 실행해도 돼요. 이때는 아무것도 내려받지 않아요.
@@ -33,6 +33,8 @@
 - 다시 보기: `connect.command`(맥), `connect.bat`(윈도우), `node src/pair-cli.mjs`(모두). 이미 연결한 폰의 앱 화면 창에서도 띄울 수 있어요.
 - 코드는 5분 동안 한 번만 쓸 수 있어요(`PARLOR_CODE_TTL`로 바꿈).
 - 집 밖에서는 중계를 거쳐요(`relay/README.md`). 공유기 설정이나 도메인은 필요 없어요. 중계 주소가 `relay.txt`에 없으면 같은 와이파이에서만 돼요. 끄려면 설치할 때 `--no-far`를 붙여요.
+- **밖에서도 쓰기:** 리스를 도메인, 터널, 열어 둔 포트로 이미 밖에서 쓰고 있었다면 따로 할 일이 없어요. 늘 쓰던 그 주소로 리스에 한 번 들어가면 미러가 그 주소를 알아 두고, 앱이 알아서 집 안 길과 바깥 길 중 되는 쪽으로 들어가요. 앱 없이 브라우저로 `<그 주소>/__parlor/`를 열어도 돼요(아이폰 포함).
+- 비밀번호 없는 RisuBard는 연결하지 않은 다른 기기에서 열 수 없어요. 먼저 비밀번호를 정해 주세요.
 - 컴퓨터가 잠들면 연결도 끊겨요.
 - 안드로이드 앱 만들기: `cd android && bash build.sh`(안드로이드 SDK와 JDK 17 필요).
 
@@ -50,6 +52,7 @@ PARLOR_TARGET=http://127.0.0.1:6001 npm start
 | PARLOR_PROFILE | server/.parlor-profile | Chrome 프로필(리수 로그인·저장소 유지) |
 | CHROME_BIN | 스스로 찾음 | Chrome 실행 파일 |
 | PARLOR_CODE_TTL | 300 | 연결 코드가 살아 있는 시간(초) |
+| PARLOR_WEB | 저절로 알아냄 | 바깥 주소를 직접 정할 때(예: `https://risu.example.com`, 여러 개는 쉼표) |
 | PARLOR_RELAY | relay.txt | 집 밖 연결에 쓸 중계 주소. `0`이면 끔 |
 | PARLOR_PAINT | 없음 | 설정 시 서버 Chrome도 화면을 그림(기본은 부하를 줄이려고 안 그림, 화면 캡처로 문제 찾을 때 사용) |
 | PARLOR_IMAGES | 없음 | `original`이면 그림을 줄이지 않고 원본 그대로 보냄 |

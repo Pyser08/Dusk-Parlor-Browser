@@ -8,8 +8,8 @@ import os from 'node:os';
 const LETTERS = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'; // 헷갈리는 0·O·1·I는 뺀다
 export const FIND_PORT = 47777; // 같은 와이파이에서 서버 찾기
 
-const load = (f) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return null; } };
-const store = (f, v) => { if (f) try { writeFileSync(f, JSON.stringify(v), { mode: 0o600 }); chmodSync(f, 0o600); } catch {} };
+export const load = (f) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return null; } };
+export const store = (f, v) => { if (f) try { writeFileSync(f, JSON.stringify(v), { mode: 0o600 }); chmodSync(f, 0o600); } catch {} };
 
 export function createDevices(file) {
   const map = new Map(); // 열쇠 → { id, name, at }

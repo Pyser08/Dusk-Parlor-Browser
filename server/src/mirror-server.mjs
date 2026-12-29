@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
-import { randomBytes, createHash } from 'node:crypto';
+import { randomBytes, createHash, sign } from 'node:crypto';
 import net from 'node:net';
 import tls from 'node:tls';
 import zlib from 'node:zlib';
@@ -15,6 +15,7 @@ import { CDP, openPage, session } from './cdp.mjs';
 import { launchChrome } from './chrome.mjs';
 import { createShrinker } from './images.mjs';
 import { relayAddress, startFar } from './far.mjs';
+import { createExits, createGuard, LOCKED, mark } from './exits.mjs';
 import { answerFinders, createCodes, createDevices, identity, lanAddresses } from './pair.mjs';
 import { qrSvg } from './qr.mjs';
 
@@ -525,18 +526,23 @@ export async function startMirror(o) {
   const deviceName = (req) => { const u = String(req.headers['user-agent'] || ''); return (/iPhone|iPad/.exec(u)?.[0] || (/Android/.test(u) ? 'Android' : /Mac OS/.test(u) ? 'Mac' : /Windows/.test(u) ? 'Windows' : /Linux/.test(u) ? 'Linux' : '이름 없는')) + ' 브라우저'; };
   let risuName = '리스';
   const serverInfo = () => ({ id: me.id, name: `${risuName} · ${os.hostname().replace(/\.(local|lan|home)$/i, '')}`, port: server.address()?.port, pin: me.pin });
-  // 앱이 차례로 시도할 주소들. 도메인(앞단 서버)으로 들어왔으면 그 주소도 준다
-  const routes = (req) => {
-    const via = String(req?.headers['x-forwarded-host'] || req?.headers.host || '').split(',')[0].trim();
-    const web = via && !net.isIP(via.replace(/:\d+$/, '')) && !/^(localhost|\[)/.test(via) && req.headers['x-forwarded-proto'] === 'https' ? [`https://${via}`] : [];
-    return { web, lan: lanAddresses().map((a) => `${a}:${server.address().port}`), far: far?.url || '' };
+  // 이미 쓰고 있는 바깥 주소(도메인, 터널, 포트 열기). 리스나 미러에 로그인한 요청이 온 주소를 적어 둔다
+  const exits = createExits(o.userDataDir ? path.join(o.userDataDir, 'parlor-exits.json') : null, o.web);
+  const guard = createGuard(target);
+  // 앱이 함께 두드려 볼 주소들
+  const routes = () => {
+    const e = exits.get(), port = server.address().port;
+    return { web: e.web, lan: [...new Set([...lanAddresses().map((a) => `${a}:${port}`), ...e.raw])], far: far?.url || '' };
   };
-  // 새 코드. QR에는 집 안 주소, 인증서 지문, 밖에서 만날 중계 주소가 함께 들어간다
+  // 새 코드. QR 하나로 어디서든 이어지게 아는 길을 함께 넣는다: 앞의 주소#코드.지문.<다른 길들>
+  // 다른 길은 쉼표로 잇는다: a:집 안이나 열어 둔 포트, 나머지는 중계. 도메인이 있으면 앞에 두어 앱 없이 카메라로 비춰도 열린다
   let far = null;
-  const newCode = (req) => {
-    const c = codes.make(); const r = routes(req);
+  const newCode = () => {
+    const c = codes.make(), r = routes(), e = exits.get(), web = r.web[0];
     far?.code(c.code, c.ttl);
-    return { ...c, url: `${r.web[0] || `http://${r.lan[0] || `127.0.0.1:${server.address().port}`}`}/__parlor/pair#${c.code}.${me.pin}${far ? '.' + far.url.replace(/^wss:\/\//, '').replace(/^ws:\/\//, 'ws:') : ''}` };
+    const raw = [...new Set([r.lan[0], e.raw[0]].filter(Boolean))], base = web || `http://${raw.shift() || `127.0.0.1:${server.address().port}`}`;
+    const more = [...raw.map((a) => 'a:' + a), ...(far ? [far.url.replace(/^wss:\/\//, '').replace(/^ws:\/\//, 'ws:')] : [])];
+    return { ...c, url: `${base}/__parlor/pair#${c.code}.${me.pin}${more.length ? '.' + more.join(',') : ''}` };
   };
   // 이 컴퓨터에서 코드를 만들 때 쓰는 열쇠(node src/pair-cli.mjs). 파일을 읽을 수 있는 사람만 만들 수 있다
   const localKey = randomBytes(24).toString('base64url');
@@ -574,6 +580,10 @@ export async function startMirror(o) {
       headers.cookie = [...own, ...cookies.map((c) => `${c.name}=${c.value}`)].join('; ');
     }
     if (!headers.cookie) delete headers.cookie;
+    if (!loggedIn(req)) {
+      if (await guard(req)) { res.writeHead(403, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }).end(LOCKED); return; }
+      mark(req, headers);
+    }
     const small = loggedIn(req) && wantsSmall(req);
     // 폰이 가진 것은 줄인 그림이라 리스 서버에 물어도 소용없다 → sendImage가 직접 비교한다
     if (small) { delete headers['if-none-match']; delete headers['if-modified-since']; }
@@ -588,6 +598,8 @@ export async function startMirror(o) {
     const mod = target.protocol === 'https:' ? await import('node:https') : http;
     await new Promise((done) => {
       const up = mod.request({ host: target.hostname, port: target.port || (target.protocol === 'https:' ? 443 : 80), method: req.method, path: req.url, headers }, async (r) => {
+        // 리스가 로그인을 확인하고 답한 요청이면, 이 사람이 들어온 주소는 진짜 우리 바깥 주소다
+        if (r.statusCode === 200 && req.headers['risu-auth'] && /^\/api\/(read|list|write|patch)\b/.test(req.url)) exits.learn(req);
         if (r.statusCode === 404 && viaPage) {
           const b = await blobLimited(req.url).catch(() => null);
           if (b) { r.resume(); sendBlob(b); done(); return; }
@@ -626,16 +638,19 @@ export async function startMirror(o) {
     });
   }
   // 웹소켓 등 Upgrade 요청은 TCP를 그대로 이어 준다
-  function tunnel(req, sock, head) {
-    if (req.url.startsWith('/__parlor')) { sock.destroy(); return; }
+  async function tunnel(req, sock, head) {
+    sock.on('error', () => sock.destroy());
+    if (req.url.startsWith('/__parlor') || (!loggedIn(req) && await guard(req))) { sock.destroy(); return; }
     const port = Number(target.port) || (target.protocol === 'https:' ? 443 : 80);
     const up = target.protocol === 'https:' ? tls.connect(port, target.hostname, { servername: target.hostname }) : net.connect(port, target.hostname);
     up.once(target.protocol === 'https:' ? 'secureConnect' : 'connect', () => {
       const lines = [`${req.method} ${req.url} HTTP/1.1`];
       for (let i = 0; i < req.rawHeaders.length; i += 2) {
         const k = req.rawHeaders[i];
-        lines.push(`${k}: ${k.toLowerCase() === 'host' ? target.host : req.rawHeaders[i + 1]}`);
+        if (k.toLowerCase() !== 'x-forwarded-for') lines.push(`${k}: ${k.toLowerCase() === 'host' ? target.host : req.rawHeaders[i + 1]}`);
       }
+      const via = mark(req, { 'x-forwarded-for': req.headers['x-forwarded-for'] })['x-forwarded-for'];
+      if (via) lines.push(`x-forwarded-for: ${via}`);
       up.write(lines.join('\r\n') + '\r\n\r\n');
       if (head?.length) up.write(head);
       up.pipe(sock); sock.pipe(up);
@@ -659,19 +674,28 @@ export async function startMirror(o) {
         return;
       }
       const json = (v, h) => res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...h }).end(JSON.stringify(v));
+      if (p === '/__parlor/hello') {
+        // 앱이 도메인으로 들어올 때, 그 뒤에 있는 것이 정말 이 서버인지 확인한다(인증서 지문과 서명)
+        const n = String(url.searchParams.get('n'));
+        if (!/^[\w-]{16,64}$/.test(n)) { res.writeHead(400).end(); return; }
+        json({ cert: me.cert.replace(/-----[^-]+-----|\s/g, ''), sig: sign('sha256', Buffer.from('dusk-parlor hello ' + n), me.key).toString('base64') });
+        return;
+      }
       if (p === '/__parlor/pair') {
         if (req.method !== 'POST') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }).end(LOGIN_HTML); return; }
         const d = await readJson(req).catch(() => ({}));
         const v = codes.use(d.code);
         if (v !== 'ok') { res.writeHead(v === 'wait' ? 429 : 401).end(); return; }
         far?.used();
+        if (!d.app) exits.learn(req);
         const key = devices.add(d.name || deviceName(req));
         // 앱은 열쇠를 스스로 간직하고, 브라우저는 쿠키로만 받는다
-        json(d.app ? { ...serverInfo(), key, ...routes(req) } : { ok: 1 }, { 'Set-Cookie': cookieOf(key, req) });
+        json(d.app ? { ...serverInfo(), key, ...routes() } : { ok: 1 }, { 'Set-Cookie': cookieOf(key, req) });
         return;
       }
       if (p === '/__parlor/pair/new' && req.method === 'POST' && (loggedIn(req) || req.headers['x-parlor-key'] === localKey)) {
-        const c = newCode(req);
+        if (loggedIn(req)) exits.learn(req);
+        const c = newCode();
         json({ ...c, svg: qrSvg(c.url), name: serverInfo().name });
         return;
       }
@@ -680,7 +704,7 @@ export async function startMirror(o) {
         else res.writeHead(401, { 'content-type': 'text/plain; charset=utf-8' }).end('로그인이 필요해요');
         return;
       }
-      if (p === '/__parlor/where') { json({ ...serverInfo(), ...routes(req) }); return; } // 앱이 다음에 쓸 주소를 새로 적어 둔다
+      if (p === '/__parlor/where') { json({ ...serverInfo(), ...routes() }); return; } // 앱이 다음에 쓸 주소를 새로 적어 둔다
       if (p === '/__parlor/devices') { json({ list: devices.list(sessionOf(req)) }); return; }
       if (p === '/__parlor/devices/cut' && req.method === 'POST') {
         const key = devices.cut(String((await readJson(req)).id));
@@ -689,6 +713,7 @@ export async function startMirror(o) {
         return;
       }
       if (p === '/__parlor/' || p === '/__parlor') {
+        exits.learn(req);
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }).end(CLIENT_HTML);
       } else if (p === '/__parlor/mirror.js') {
         // 바뀌지 않았으면 다시 받지 않게 한다(앱을 열 때마다 확인만 함)
@@ -867,6 +892,7 @@ export async function startMirror(o) {
     port: server.address().port,
     get devices() { return devices.size; },
     newCode: () => newCode(),
+    get exits() { return exits.get(); },
     get far() { return far; }, // 중계에 나가 있는 연결(시험용)
     page,
     get sid() { return current?.sid ?? ''; }, // 지금 탭을 쓰는 폰(시험용)

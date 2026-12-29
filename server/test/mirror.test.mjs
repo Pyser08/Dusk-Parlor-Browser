@@ -6,7 +6,7 @@ import https from 'node:https';
 import { qr } from '../src/qr.mjs';
 import zlib from 'node:zlib';
 import net from 'node:net';
-import { createHash } from 'node:crypto';
+import { createHash, verify, X509Certificate } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { writeFileSync } from 'node:fs';
@@ -232,6 +232,7 @@ before(async () => {
       });
       return;
     }
+    if (req.url === '/api/read') { res.writeHead(req.headers['risu-auth'] === 'good' ? 200 : 400).end(); return; } // 리스처럼 로그인 표가 맞아야 준다
     if (req.url === '/echo') {
       // 리수로 그대로 넘어왔는지 확인용: 방법·본문·쿠키를 돌려줌
       let b = '';
@@ -1072,4 +1073,26 @@ test('플러그인 창의 여러 줄 입력칸에서도 Enter로 줄이 바뀜',
   await waitFor(`${inPlug('#pta')}.value === '위\\n아래'`);
   await tapInPlug('#px');
   await waitFor(`!document.querySelector('#plug')`);
+});
+
+test('이미 쓰는 바깥 주소를 배워 QR과 앱에 넣고, 도메인 뒤에 있는 것이 이 서버인지 서명으로 확인해 줌', async () => {
+  const get = (p, headers) => new Promise((ok, no) => http.get({ host: '127.0.0.1', port: mirror.port, path: p, headers, agent: false }, (r) => { let b = ''; r.on('data', (d) => { b += d; }).on('end', () => ok({ status: r.statusCode, b })); }).on('error', no));
+  // 로그인하지 못한 사람이 보낸 주소는 믿지 않는다
+  await get('/api/read', { referer: 'https://evil.example/', 'risu-auth': 'bad' });
+  await get('/', { host: 'evil.example', 'x-forwarded-proto': 'https' });
+  assert.deepEqual(mirror.exits, { web: [], raw: [] });
+  // 늘 쓰던 도메인으로 리스를 연 것만으로 배운다
+  assert.equal((await get('/api/read', { referer: 'https://risu.example.com/', 'x-forwarded-for': '1.2.3.4', 'risu-auth': 'good' })).status, 200);
+  await get('/__parlor/', { host: 'my.example:7777', cookie: await loginCookie() });
+  assert.deepEqual(mirror.exits, { web: ['https://risu.example.com'], raw: ['my.example:7777'] });
+  const { url } = mirror.newCode();
+  const m = /^https:\/\/risu\.example\.com\/__parlor\/pair#[0-9A-Z]{8}\.([\w-]{22})\.(.+)$/.exec(url);
+  assert.ok(m, url);
+  assert.ok(m[2].split(',').includes('a:my.example:7777') && m[2].endsWith(`ws:127.0.0.1:${relay.port}`), url);
+  const w = JSON.parse((await get('/__parlor/where', { cookie: await loginCookie() })).b);
+  assert.deepEqual(w.web, ['https://risu.example.com']); assert.ok(w.lan.includes('my.example:7777'));
+  const n = 'abcdefghijklmnop0123', h = JSON.parse((await get('/__parlor/hello?n=' + n, {})).b), raw = Buffer.from(h.cert, 'base64');
+  assert.equal(createHash('sha256').update(raw).digest().subarray(0, 16).toString('base64url'), m[1]);
+  assert.ok(verify('sha256', Buffer.from('dusk-parlor hello ' + n), new X509Certificate(raw).publicKey, Buffer.from(h.sig, 'base64')));
+  assert.equal((await get('/__parlor/hello?n=x', {})).status, 400);
 });

@@ -5,12 +5,13 @@
 //   3. parlor.json 만들기(있으면 그대로)
 //   4. pm2가 있으면: 리스(또는 Dusk Cellar 실행기) pm2 항목은 그대로 두고 포트만 안쪽으로 옮긴 뒤, 미러를 별도 pm2 'dusk-parlor'로 등록
 //      pm2가 없으면: 리스 폴더에 start_parlor(.command/.bat/.sh) 만들기
-// 옵션: --no-pm2  pm2를 건드리지 않음 · --port 7777 · --risu-port 7778 · --no-dusk  Dusk Atelier 안내·설치 버튼 끄기(--dusk로 다시 켬)
+// 옵션: --no-pm2  pm2를 건드리지 않음 · --port 번호(보통은 리스가 쓰던 포트를 저절로 이어받음) · --risu-port 7778 · --no-dusk  Dusk Atelier 안내·설치 버튼 끄기(--dusk로 다시 켬)
 //       --no-far  집 밖에서 들어오는 길 끄기, 같은 와이파이만 씀(--far로 다시 켬)
 "use strict";
 const fs = require("node:fs");
 const path = require("node:path");
 const { execFileSync, spawnSync } = require("node:child_process");
+const { choose } = require("./ports.cjs");
 const { findChrome, downloadChrome, checkChrome, installLinuxLibs } = require("./chrome-get.cjs");
 
 const say = (...a) => console.log("[parlor]", ...a);
@@ -42,8 +43,12 @@ async function main() {
   const confFile = path.join(__dirname, "parlor.json");
   let conf = {};
   try { conf = JSON.parse(fs.readFileSync(confFile, "utf8")); } catch { /* 처음 */ }
-  conf.port = Number(opt("--port", conf.port || 7777));
-  conf.risuPort = Number(opt("--risu-port", conf.risuPort || 7778));
+  const pm2 = args.includes("--no-pm2") ? null : findPm2();
+  const mine = pm2 ? findRisu(pm2, risuRoot) : null;
+  // 리스가 쓰던 포트를 미러가 이어받는다 → 전에 쓰던 주소와 바깥 출구가 그대로 된다
+  if (args.includes("--port")) conf.port = Number(opt("--port"));
+  if (args.includes("--risu-port")) conf.risuPort = Number(opt("--risu-port"));
+  Object.assign(conf, choose(risuRoot, conf, mine?.risu[0]?.pm2_env?.PORT ?? mine?.risu[0]?.pm2_env?.env?.PORT ?? process.env.PORT));
   conf.chromeBin = chrome;
   if (args.includes("--no-dusk")) conf.dusk = false;
   else if (args.includes("--dusk")) conf.dusk = true;
@@ -51,12 +56,12 @@ async function main() {
   else if (args.includes("--far")) conf.far = true;
   fs.writeFileSync(confFile, JSON.stringify(conf, null, 2) + "\n");
 
-  const pm2 = args.includes("--no-pm2") ? null : findPm2();
-  if (pm2) registerPm2(pm2, conf, chrome, risuRoot);
+  if (pm2) registerPm2(pm2, conf, chrome, mine);
   else makeStartFiles(risuRoot);
 
   say("끝났어요.");
-  say(`  리스(PC): http://<서버>:${conf.port}/`);
+  say(`  리스(PC): http://<서버>:${conf.port}/ (다른 포트를 쓰고 있었다면 --port 번호를 붙여 다시 설치해 주세요)`);
+  say("  도메인이나 터널로 밖에서 쓰고 있었다면 그 주소로 리스에 한 번 들어가 주세요. 앱이 그 주소를 알아 둬요.");
   say(`  폰: Dusk Parlor 앱으로 아래 QR을 비추거나, 브라우저로 http://<서버>:${conf.port}/__parlor/pair 를 열어 코드를 넣어 주세요.`);
   if (!pm2) return say("  QR은 위의 실행 파일로 켜면 나와요. 나중에 기기를 더 연결할 때는 폰의 '화면 설정 → 다른 기기 연결'에서도 만들 수 있어요.");
   // 방금 켠 미러가 뜨기를 기다렸다가 QR과 코드를 보여 준다
@@ -69,14 +74,18 @@ function findPm2() {
 }
 const run = (pm2, a) => execFileSync(pm2, a, { stdio: ["ignore", "pipe", "inherit"], shell: WIN, encoding: "utf8" });
 
-// pm2: 리스(또는 Dusk Cellar 실행기) 항목은 그대로 두고 포트만 안쪽(risuPort)으로 옮긴 뒤, 미러는 따로 'dusk-parlor'로 등록
-function registerPm2(pm2, conf, chrome, risuRoot) {
+// pm2에서 이 리스를 켜는 항목 찾기
+function findRisu(pm2, risuRoot) {
   let list = [];
   try { const out = run(pm2, ["jlist"]); list = JSON.parse(out.slice(out.indexOf("["))); } catch { /* 비어 있음 */ }
   const norm = (p) => path.resolve(String(p || "")).toLowerCase();
   const risuFiles = new Set([norm(path.join(risuRoot, "server", "node", "server.cjs")), norm(path.join(risuRoot, "Dusk-Cellar", "cellar-start.cjs"))]);
   const risu = list.filter((p) => risuFiles.has(norm(p.pm2_env?.pm_exec_path)));
   if (!risu.length) die("pm2에서 이 리스를 켜는 항목을 못 찾았어요. 리스를 pm2로 켜 둔 뒤 다시 실행하거나, --no-pm2로 설치해 주세요.");
+  return { list, risu };
+}
+// pm2: 리스(또는 Dusk Cellar 실행기) 항목은 그대로 두고 포트만 안쪽(risuPort)으로 옮긴 뒤, 미러는 따로 'dusk-parlor'로 등록
+function registerPm2(pm2, conf, chrome, { list, risu }) {
   for (const p of risu) {
     say(`pm2 '${p.name}'의 리스 포트를 ${conf.risuPort}로 옮겨요`);
     execFileSync(pm2, ["restart", String(p.pm_id), "--update-env"], { stdio: "ignore", shell: WIN, env: { ...process.env, PORT: String(conf.risuPort) } });

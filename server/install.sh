@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Dusk Parlor 설치 (리눅스·맥). 리스 폴더(server/node/server.cjs가 있는 곳)에서:
 #   curl -fsSL https://raw.githubusercontent.com/Pyser08/Dusk-Parlor-Browser/mirror/server/install.sh | bash
-#   bash install.sh [리스 폴더] [parlor-setup 옵션…]   (--no-pm2, --port 7777, --risu-port 7778)
+#   bash install.sh [리스 폴더] [parlor-setup 옵션…]   (--no-pm2, --port 번호, --risu-port 7778)
 # 다시 실행하면 최신으로 바뀌어요(data/·parlor.json은 그대로).
 set -e
 REPO="${DUSK_PARLOR_REPO:-https://github.com/Pyser08/Dusk-Parlor-Browser}"

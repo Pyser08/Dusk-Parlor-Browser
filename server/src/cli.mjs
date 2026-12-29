@@ -22,6 +22,7 @@ const opts = {
   port: Number(process.env.PARLOR_PORT || 7300),
   host: process.env.PARLOR_HOST || '0.0.0.0',
   codeTtl: Number(process.env.PARLOR_CODE_TTL) || undefined, // 연결 코드가 살아 있는 시간(초). 기본 5분
+  web: (process.env.PARLOR_WEB || '').split(',').map((v) => v.trim()).filter(Boolean), // 바깥 주소를 직접 정할 때. 보통은 저절로 알아낸다
   chromeBin: process.env.CHROME_BIN,
   // Dusk Atelier 안내·설치 버튼(PARLOR_DUSK=0이면 끔)
   dusk: process.env.PARLOR_DUSK === '0' ? null : { url: process.env.PARLOR_DUSK_URL || 'https://github.com/Pyser08/Dusk-Atelier/releases/latest/download/dusk_atelier.js' },
@@ -42,6 +43,7 @@ for (;;) {
     await new Promise((r) => setTimeout(r, 60000));
   }
 }
+for (const u of m.exits.web) console.log(`[parlor] 집 밖에서도 들어올 수 있어요(${u})`);
 if (m.far) console.log(`[parlor] 집 밖에서도 들어올 수 있어요(중계 ${m.far.url})`);
 console.log(`[parlor] ${target} 미러 중 → http://<서버>:${m.port}/__parlor/`);
 // 아직 연결한 기기가 없으면 바로 QR을 보여 준다. 나중에는 node src/pair-cli.mjs

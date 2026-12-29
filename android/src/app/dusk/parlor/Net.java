@@ -7,6 +7,7 @@ import java.security.*;
 import java.security.cert.*;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.regex.Pattern;
 import javax.net.ssl.*;
 import org.json.*;
 
@@ -40,11 +41,38 @@ final class Net {
       catch (SSLException | Far.Asleep e) { throw e; }
       catch (IOException e) { Far.drop(url, pin, null); return secure(Far.dial(url, pin, ms), pin, seen); }
     }
+    if (route.startsWith("https://")) return web(route, ms);
     int k = route.lastIndexOf(':');
     Socket raw = new Socket();
     try { raw.setTcpNoDelay(true); raw.connect(new InetSocketAddress(route.substring(0, k), Integer.parseInt(route.substring(k + 1))), ms); } catch (IOException e) { raw.close(); throw e; }
     return secure(raw, pin, seen);
   }
+  /** 보통 웹 주소처럼 인증서를 확인하는 연결. 앞단 서버나 터널 너머에 있는 것이 우리 서버인지는 hello가 확인한다 */
+  static Socket web(String origin, int ms) throws IOException {
+    URI u = URI.create(origin); int port = u.getPort() > 0 ? u.getPort() : 443; Socket raw = new Socket();
+    try {
+      raw.setTcpNoDelay(true); raw.connect(new InetSocketAddress(u.getHost(), port), ms); raw.setSoTimeout(8000);
+      SSLSocket s = (SSLSocket) ((SSLSocketFactory) SSLSocketFactory.getDefault()).createSocket(raw, u.getHost(), port, true);
+      SSLParameters p = s.getSSLParameters(); p.setEndpointIdentificationAlgorithm("HTTPS"); s.setSSLParameters(p); s.startHandshake(); s.setSoTimeout(0);
+      return s;
+    } catch (IOException e) { raw.close(); throw e; } catch (RuntimeException e) { raw.close(); throw new IOException(e); }
+  }
+  /** 도메인 뒤에 있는 것이 지문이 맞는 그 서버인지. 주소의 주인이 바뀌었으면 기기 열쇠를 보내기 전에 여기서 멈춘다 */
+  private static void hello(String origin, String pin, int ms) throws IOException {
+    byte[] r = new byte[24]; new SecureRandom().nextBytes(r); String n = Base64.encodeToString(r, Base64.URL_SAFE | Base64.NO_PADDING | Base64.NO_WRAP);
+    try (Socket s = web(origin, ms)) {
+      s.setSoTimeout(8000);
+      s.getOutputStream().write(("GET /__parlor/hello?n=" + n + " HTTP/1.1\r\nHost: " + origin.substring(8) + "\r\nConnection: close\r\n\r\n").getBytes("UTF-8"));
+      JSONObject j = answer(s); byte[] raw = Base64.decode(j.getString("cert"), Base64.DEFAULT);
+      X509Certificate c = (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(new ByteArrayInputStream(raw));
+      new Pin(pin).checkServerTrusted(new X509Certificate[] {c}, "");
+      Signature v = Signature.getInstance("SHA256withECDSA"); v.initVerify(c.getPublicKey()); v.update(("dusk-parlor hello " + n).getBytes("UTF-8"));
+      if (!v.verify(Base64.decode(j.getString("sig"), Base64.DEFAULT))) throw new IOException("지문이 달라요");
+    } catch (GeneralSecurityException | JSONException | IllegalArgumentException e) { throw new IOException(e); }
+  }
+  /** 집 안에서만 통하는 주소인지. 도메인, 바깥 IP, Tailscale 주소(100.64~)는 어디서든 두드려 본다 */
+  static boolean inside(String route) { return route.matches("(10|192\\.168|169\\.254|172\\.(1[6-9]|2\\d|3[01]))\\..*"); }
+
   private static Socket secure(Socket raw, String pin, String[] seen) throws IOException {
     try {
       raw.setSoTimeout(5000);
@@ -91,13 +119,20 @@ final class Net {
     while (head.indexOf("\r\n\r\n") < 0) { int c = in.read(); if (c < 0 || head.length() > 16384) throw new IOException("답이 끊겼어요"); head.append((char) c); }
     int status = Integer.parseInt(head.substring(9, 12));
     if (status != 200) throw new Refused(status);
-    return read(in);
+    if (!Pattern.compile("(?im)^transfer-encoding:.*chunked").matcher(head).find()) return read(in);
+    ByteArrayOutputStream b = new ByteArrayOutputStream(); // 앞단 서버가 토막 내어 보내는 답
+    for (;;) {
+      StringBuilder l = new StringBuilder(); for (int c; (c = in.read()) != '\n'; ) { if (c < 0 || l.length() > 64) throw new IOException("답이 끊겼어요"); l.append((char) c); }
+      String t = l.toString().trim().replaceAll(";.*", ""); if (t.isEmpty()) continue;
+      int n = Integer.parseInt(t, 16); if (n == 0) return new JSONObject(b.toString("UTF-8")); if (n < 0 || b.size() + n > 1 << 20) throw new IOException("답이 너무 길어요");
+      byte[] f = new byte[n]; new DataInputStream(in).readFully(f); b.write(f);
+    }
   }
   /** 연결된 서버가 지금 쓰는 주소들(집 안, 도메인, 중계)을 물어본다. 다음에 바로 쓰려고 적어 둔다 */
   static JSONObject where(String route, String pin, String key) throws IOException, JSONException {
     try (Socket s = open(route, pin, 5000, null)) {
       s.setSoTimeout(8000);
-      s.getOutputStream().write(("GET /__parlor/where HTTP/1.0\r\nHost: dusk-parlor\r\nCookie: parlor_session=" + key + "\r\n\r\n").getBytes("UTF-8"));
+      s.getOutputStream().write(("GET /__parlor/where HTTP/1.1\r\nHost: " + (route.startsWith("https://") ? route.substring(8) : "dusk-parlor") + "\r\nConnection: close\r\nCookie: parlor_session=" + key + "\r\n\r\n").getBytes("UTF-8"));
       return answer(s);
     }
   }
@@ -130,19 +165,20 @@ final class Net {
     return only == null ? new ArrayList<>(out.values()) : Collections.emptyList();
   }
   /**
-   * 이 서버에 닿는 길을 찾는다. 아는 주소를 한꺼번에 두드리고, 컴퓨터의 주소가 바뀌었을 수 있으니 와이파이에서 같은 서버도 함께 찾는다.
-   * far(중계)를 주면 그 길도 같이 잇기 시작하되, 집 안 길이 더 빠르므로 잠깐 양보한다. near가 거짓(모바일 데이터)이면 집 안 길은 찾지 않는다.
+   * 이 서버에 닿는 길을 찾는다. 아는 길을 한꺼번에 두드려 먼저 닿는 것을 쓴다.
+   * routes: 집 안 주소, 공유기에서 열어 둔 주소, 도메인("https://"). far: 중계. 컴퓨터의 주소가 바뀌었을 수 있으니 와이파이에서 같은 서버도 함께 찾는다.
+   * 집 안 길이 가장 빠르고 중계는 남의 서버를 거치므로 뒤의 것일수록 조금씩 양보한다. near가 거짓(모바일 데이터)이면 집 안 길은 찾지 않는다.
    */
   static String seek(List<String> routes, String pin, String far, boolean near, int ms) {
-    ExecutorCompletionService<String> c = new ExecutorCompletionService<>(POOL); int n = 0; long from = System.nanoTime();
-    if (near) {
-      for (String r : routes) { c.submit(() -> { open(r, pin, ms, null).close(); return r; }); n++; }
-      c.submit(() -> { List<JSONObject> l = find(ms, pin); if (l.isEmpty()) throw new IOException(); String r = l.get(0).getString("route"); open(r, pin, ms, null).close(); return r; }); n++;
+    ExecutorCompletionService<String> c = new ExecutorCompletionService<>(POOL); int n = 0; long from = System.nanoTime(); boolean out = false;
+    for (String r : routes) {
+      boolean web = r.startsWith("https://"), home = !web && inside(r); if (home && !near) continue;
+      c.submit(() -> { if (web) { hello(r, pin, 6000); yield(from, near ? 500 : 0); } else open(r, pin, home ? ms : 6000, null).close(); return r; }); n++; out |= !home;
     }
-    if (far != null && !far.isEmpty()) {
-      c.submit(() -> { String r = "far:" + far; open(r, pin, 6000, null).close(); long left = near ? 500 - (System.nanoTime() - from) / 1000000 : 0; if (left > 0) Thread.sleep(left); return r; }); n++;
-    }
-    long end = System.currentTimeMillis() + (far == null || far.isEmpty() ? ms + 1500 : 13000);
+    if (near) { c.submit(() -> { List<JSONObject> l = find(ms, pin); if (l.isEmpty()) throw new IOException(); String r = l.get(0).getString("route"); open(r, pin, ms, null).close(); return r; }); n++; }
+    int late = (near ? 500 : 0) + (out ? 500 : 0);
+    if (far != null && !far.isEmpty()) { c.submit(() -> { String r = "far:" + far; open(r, pin, 6000, null).close(); yield(from, late); return r; }); n++; out = true; }
+    long end = System.currentTimeMillis() + (out ? 13000 : ms + 1500);
     for (int i = 0; i < n; i++) try {
       Future<String> f = c.poll(Math.max(1, end - System.currentTimeMillis()), TimeUnit.MILLISECONDS);
       if (f == null) return null;
@@ -150,6 +186,7 @@ final class Net {
     } catch (ExecutionException ignored) {} catch (InterruptedException e) { return null; }
     return null;
   }
+  private static void yield(long from, int ms) throws InterruptedException { long left = ms - (System.nanoTime() - from) / 1000000; if (left > 0) Thread.sleep(left); }
 
   /** 폰 안의 통로. 웹 화면은 127.0.0.1만 보고, 여기서 서버까지 암호화해 나른다. 서버 주소가 바뀌어도 웹 화면은 모른다. */
   static final class Tunnel {
@@ -165,11 +202,12 @@ final class Net {
       door = d;
       POOL.execute(() -> { while (!door.isClosed()) try { Socket s = door.accept(); POOL.execute(() -> carry(s)); } catch (IOException e) { return; } });
     }
-    private Socket up() throws IOException {
-      String g = good;
+    private Socket up(String[] by) throws IOException {
+      String g = by[0] = good;
       if (g != null) try { return open(g, pin, 3000, null); } catch (IOException e) { good = null; }
       g = seek(routes, pin, far, near.getAsBoolean(), 3000);
       if (g == null) throw new IOException("서버에 닿지 못했어요");
+      by[0] = g;
       if (!g.startsWith("far:") && !routes.contains(g)) { routes.add(0, g); moved.accept(g); }
       good = g;
       return open(g, pin, 3000, null);
@@ -179,9 +217,9 @@ final class Net {
       Socket b = null;
       try {
         a.setTcpNoDelay(true);
-        b = up(); live.add(b);
+        String[] by = new String[1]; b = up(by); live.add(b);
         Socket to = b;
-        POOL.execute(() -> { pump(a, to); shut(a, to); });
+        POOL.execute(() -> { if (by[0].startsWith("https://")) named(a, to, by[0]); else pump(a, to); shut(a, to); });
         pump(b, a);
       } catch (IOException ignored) {}
       shut(a, b);
@@ -189,6 +227,29 @@ final class Net {
     private static void pump(Socket from, Socket to) {
       byte[] f = new byte[16384];
       try { InputStream i = from.getInputStream(); OutputStream o = to.getOutputStream(); for (int n; (n = i.read(f)) >= 0; ) { o.write(f, 0, n); o.flush(); } } catch (IOException ignored) {}
+    }
+    /** 도메인으로 갈 때는 요청마다 받는 이름을 그 도메인으로 고쳐 적는다. 앞단 서버는 이름을 보고 어디로 보낼지 정한다 */
+    private static void named(Socket from, Socket to, String origin) {
+      try {
+        InputStream i = new BufferedInputStream(from.getInputStream(), 16384); OutputStream o = to.getOutputStream(); byte[] f = new byte[16384];
+        for (;;) {
+          ByteArrayOutputStream h = new ByteArrayOutputStream(1024); int c, tail = 0;
+          while (tail != 0x0d0a0d0a) { if ((c = i.read()) < 0 || h.size() > 1 << 16) return; h.write(c); tail = tail << 8 | c; }
+          String[] l = h.toString("ISO-8859-1").split("\r\n"); StringBuilder t = new StringBuilder(l[0]).append("\r\n"); long body = 0; boolean raw = false;
+          for (int k = 1; k < l.length; k++) {
+            int at = l[k].indexOf(':'); String name = at < 0 ? "" : l[k].substring(0, at).toLowerCase(Locale.ROOT), v = l[k].substring(at + 1).trim();
+            if (name.equals("host")) v = origin.substring(8);
+            else if (name.equals("origin") || name.equals("referer")) v = v.replaceFirst("^http://127\\.0\\.0\\.1:\\d+", origin);
+            else if (name.equals("content-length")) body = Long.parseLong(v);
+            else if (name.equals("transfer-encoding") || name.equals("upgrade")) raw = true;
+            t.append(l[k], 0, at + 1).append(' ').append(v).append("\r\n");
+          }
+          o.write(t.append("\r\n").toString().getBytes("ISO-8859-1"));
+          for (int n; body > 0 && (n = i.read(f, 0, (int) Math.min(f.length, body))) > 0; body -= n) o.write(f, 0, n);
+          o.flush();
+          if (raw) for (int n; (n = i.read(f)) >= 0; ) { o.write(f, 0, n); o.flush(); }
+        }
+      } catch (IOException | RuntimeException ignored) {}
     }
     private void shut(Socket... s) { for (Socket x : s) if (x != null) { live.remove(x); try { x.close(); } catch (IOException ignored) {} } }
     /** 와이파이가 바뀌면 죽은 연결을 붙들지 않고 바로 다시 잇게 한다. */

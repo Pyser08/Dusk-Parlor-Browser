@@ -9,9 +9,9 @@
 // 동작:
 //   · 리스를 안쪽 포트(기본 7778)로 켠다. Dusk Cellar가 설치돼 있으면(리스 폴더/Dusk-Cellar/cellar-start.cjs)
 //     Cellar 실행기를 대신 켠다 → 리스·Cellar·미러가 함께 돈다.
-//   · 리스가 응답하면 미러를 바깥 포트(기본 7777, 원래 리스 포트)에 켠다.
-//       http://<서버>:7777/           → 리스 그대로
-//       http://<서버>:7777/__parlor/  → 미러(폰)
+//   · 리스가 응답하면 미러를 바깥 포트(원래 리스 포트. RisuAI·PocketRisu는 6001, RisuBard는 7777)에 켠다.
+//       http://<서버>:<포트>/           → 리스 그대로
+//       http://<서버>:<포트>/__parlor/  → 미러(폰)
 //   · 리스가 꺼지면 미러도 끄고 같은 종료 코드로 끝낸다(pm2가 재시작을 맡는다).
 //   · 미러만 죽으면 미러만 다시 켠다(점점 늦게).
 //   · Chrome을 못 구하거나 Node가 22 미만이면 미러 없이 리스를 원래 포트로 켠다(리스는 늘 쓸 수 있게).
@@ -21,6 +21,7 @@ const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 const http = require("node:http");
+const { choose } = require("./ports.cjs");
 const { findChrome, downloadChrome } = require("./chrome-get.cjs");
 
 const log = (...a) => console.log("[parlor]", ...a);
@@ -30,8 +31,6 @@ const pass = dash < 0 ? [] : argv.slice(dash + 1);
 
 let conf = {};
 try { conf = JSON.parse(fs.readFileSync(path.join(__dirname, "parlor.json"), "utf8")); } catch { /* 기본값 */ }
-const PORT = String(conf.port || process.env.PARLOR_PORT || 7777);
-const RISU_PORT = String(conf.risuPort || process.env.RISU_PORT || 7778);
 const HOST = conf.host || "0.0.0.0";
 const dataDir = path.join(__dirname, "data");
 
@@ -44,6 +43,8 @@ function findRisuRoot() {
 const risuRoot = findRisuRoot();
 if (!risuRoot) { log("리스 폴더를 못 찾았어요. Dusk-Parlor 폴더를 리스 폴더(server/node/server.cjs가 있는 곳) 안에 두세요."); process.exit(1); }
 const cellar = path.join(risuRoot, "Dusk-Cellar", "cellar-start.cjs");
+const ports = choose(risuRoot, { port: conf.port || process.env.PARLOR_PORT, risuPort: conf.risuPort || process.env.RISU_PORT }, process.env.PORT);
+const PORT = String(ports.port), RISU_PORT = String(ports.risuPort);
 const entry = fs.existsSync(cellar) ? cellar : path.join(risuRoot, "server", "node", "server.cjs");
 
 let risu = null, mirror = null, stopping = false, mirrorTries = 0;

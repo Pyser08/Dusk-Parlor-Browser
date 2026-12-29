@@ -3,10 +3,12 @@
 import http from 'node:http';
 import net from 'node:net';
 import tls from 'node:tls';
+import { createGuard, LOCKED, mark } from './exits.mjs';
 
 export function startFallback({ target, port, host, reason }) {
   const t = new URL(target);
   const tport = Number(t.port) || (t.protocol === 'https:' ? 443 : 80);
+  const guard = createGuard(target);
   const server = http.createServer(async (req, res) => {
     if (req.url.startsWith('/__parlor')) {
       res.writeHead(503, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }).end(
@@ -16,7 +18,8 @@ export function startFallback({ target, port, host, reason }) {
         `<pre style="white-space:pre-wrap;color:#f4867a">${String(reason).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c])}</pre></body>`);
       return;
     }
-    const headers = { ...req.headers, host: t.host };
+    if (await guard(req)) { res.writeHead(403, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }).end(LOCKED); return; }
+    const headers = mark(req, { ...req.headers, host: t.host });
     const mod = t.protocol === 'https:' ? await import('node:https') : http;
     const up = mod.request({ host: t.hostname, port: tport, method: req.method, path: req.url, headers }, (r) => {
       res.writeHead(r.statusCode, r.headers);
@@ -25,11 +28,15 @@ export function startFallback({ target, port, host, reason }) {
     up.on('error', (e) => { if (!res.headersSent) res.writeHead(502).end(String(e.message)); else res.end(); });
     req.pipe(up);
   });
-  server.on('upgrade', (req, sock, head) => {
+  server.on('upgrade', async (req, sock, head) => {
+    sock.on('error', () => sock.destroy());
+    if (await guard(req)) { sock.destroy(); return; }
     const up = t.protocol === 'https:' ? tls.connect(tport, t.hostname, { servername: t.hostname }) : net.connect(tport, t.hostname);
     up.once(t.protocol === 'https:' ? 'secureConnect' : 'connect', () => {
       const lines = [`${req.method} ${req.url} HTTP/1.1`];
-      for (let i = 0; i < req.rawHeaders.length; i += 2) lines.push(`${req.rawHeaders[i]}: ${req.rawHeaders[i].toLowerCase() === 'host' ? t.host : req.rawHeaders[i + 1]}`);
+      for (let i = 0; i < req.rawHeaders.length; i += 2) if (req.rawHeaders[i].toLowerCase() !== 'x-forwarded-for') lines.push(`${req.rawHeaders[i]}: ${req.rawHeaders[i].toLowerCase() === 'host' ? t.host : req.rawHeaders[i + 1]}`);
+      const via = mark(req, { 'x-forwarded-for': req.headers['x-forwarded-for'] })['x-forwarded-for'];
+      if (via) lines.push(`x-forwarded-for: ${via}`);
       up.write(lines.join('\r\n') + '\r\n\r\n');
       if (head?.length) up.write(head);
       up.pipe(sock); sock.pipe(up);
