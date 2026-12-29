@@ -1,0 +1,29 @@
+<skin name="현관 우편함" start="blank" scheme="light" side="right" menu="bottom" window="bottom" page="left">
+<style>
+.app { --bg:#eceae4; --side:#d8d4c9; --up:#fff; --fg:#1e2320; --soft:#59605a; --line:#1e232026; --say:#8a2f16; --key:#1f4d3f; --on:#fff; --mine:#fff; --ball:#fff; --glass:#fff; --round:3px; }
+/* 메시지: 문패, 글, 편지 틈, 버튼 */
+.m { background:#f8f7f3; border:1px solid #bdb8a9; border-radius:3px; padding:0 18px 6px; }
+.plate { display:flex; align-items:center; gap:10px; margin:0 -18px 16px; padding:6px 18px; background:var(--key); color:#fff; }
+.plate p-value { margin-left:auto; font:700 22px/1 'Do Hyeon',sans-serif; }
+.gap { height:9px; margin:18px 0 2px; border-radius:5px; background:#1e2320; box-shadow:inset 0 3px 0 #0006; pointer-events:none; }
+.m.u { background:#fff; margin-left:56px; padding-top:16px; }
+.m.u .gap { width:40%; }
+/* 입력칸: 보내기가 왼쪽 끝의 투입구 */
+.comp { align-items:stretch; border:2px solid #1e2320; }
+.send { width:64px; height:100%; border-radius:0; }
+/* 설정: 두 줄로 늘어선 우편함 */
+[part=settings] p-list { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-content:start; gap:6px; background:var(--side); }
+[part=group], [part=settings] hr { grid-column:1/-1; }
+[part=item] { min-height:84px; padding:10px 12px; align-items:flex-start; background:#f8f7f3; border:1px solid #bdb8a9; border-bottom:7px solid #1e2320; }
+[part=item] b { font:700 20px/1.2 'Do Hyeon',sans-serif; color:var(--key); }
+.box { display:block; width:100%; }
+.menu-door p-items { display:grid; gap:2px; border-top:10px solid var(--key); }
+.win > * { border-top:10px solid var(--key); border-radius:0; }
+[part=chat].on { background:#fff; border-left:8px solid var(--key); }
+</style>
+<template part="message"><article><div class="plate"><p-name></p-name><p-value of="turn"></p-value></div><p-text></p-text><p-note></p-note><div class="gap"></div><p-tools></p-tools></article></template>
+<template part="mine"><article><p-text></p-text><div class="gap"></div><p-tools></p-tools></article></template>
+<template part="composer"><div><p-send></p-send><p-input></p-input><p-expand></p-expand><p-wiki></p-wiki><p-menu></p-menu></div></template>
+<template part="item"><div><div class="box"><b><p-value of="number"></p-value></b><p-label></p-label><p-note></p-note></div></div></template>
+<template part="menu"><div class="menu-door"><p-items></p-items><p-close></p-close></div></template>
+</skin>

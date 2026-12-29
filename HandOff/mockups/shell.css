@@ -1,4 +1,6 @@
 /* 견본을 담는 틀. 폰에서는 하나씩 꽉 차게, 넓은 화면에서는 둘을 나란히 */
+@layer reset,bare,look,skin;
+@layer reset{
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{height:100%}
 body{margin:0;background:#12151c;color:#f3f5fa;color-scheme:dark;font:16px/1.5 'Pretendard Variable',Pretendard,'Apple SD Gothic Neo','Noto Sans KR',system-ui,sans-serif;overflow:hidden;display:flex;flex-direction:column}
@@ -6,16 +8,16 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0;cu
 :focus{outline:none}:focus-visible{outline:3px solid #fff;outline-offset:2px;box-shadow:0 0 0 6px #0b57d0}
 textarea:focus-visible{outline:none;box-shadow:none}
 textarea{font:inherit;background:none;border:0;resize:none;min-width:0;line-height:1.4;scrollbar-width:none}
+}
 .phone *{scrollbar-width:none}.phone *::-webkit-scrollbar{display:none}
 .phone{position:relative;overflow:hidden;container-type:size;flex:1;min-height:0;isolation:isolate}
 .w{font-style:normal;animation:ink .34s ease-out both}@keyframes ink{from{opacity:0}}
-.toast{position:absolute;left:50%;translate:-50% 0;bottom:112px;z-index:50;width:max-content;max-width:86%;padding:12px 18px;border-radius:24px;background:#11141bf2;color:#fff;font-size:15px;font-weight:600;box-shadow:0 8px 30px #0005}
 .top{display:none}
-main{flex:1;min-height:0;display:flex}
+body>main{flex:1;min-height:0;display:flex}
 figure{margin:0;flex:1;min-width:0;display:none;flex-direction:column}
 figure.on{display:flex}
 figcaption{display:none}
-nav{display:flex;align-items:center;gap:8px;padding:6px 12px calc(6px + env(safe-area-inset-bottom));background:#12151c}
+body>nav{display:flex;align-items:center;gap:8px;padding:6px 12px calc(6px + env(safe-area-inset-bottom));background:#12151c}
 .tabs{position:relative;display:grid;grid-auto-flow:column;grid-auto-columns:1fr;background:#ffffff14;border-radius:22px}
 .rs{flex:3}.ks{flex:2.1}
 .tabs i{position:absolute;left:0;top:0;height:100%;border-radius:22px;background:#f3f5fa}
@@ -25,11 +27,11 @@ nav{display:flex;align-items:center;gap:8px;padding:6px 12px calc(6px + env(safe
   body{padding:24px 32px}
   .top{display:block;margin:0 auto 24px;width:100%;max-width:852px;padding-right:300px}
   .top h1{margin:0;font-size:26px;letter-spacing:-.02em;line-height:1.2}.top p{margin:4px 0 0;color:#c3c9d6;font-size:15px}
-  main{gap:32px;width:100%;max-width:852px;margin:0 auto;justify-content:center}
+  body>main{gap:32px;width:100%;max-width:852px;margin:0 auto;justify-content:center}
   figure{display:flex;max-width:410px}
   .phone{border-radius:44px;box-shadow:0 0 0 8px #000,0 0 0 10px #3a404d,0 30px 70px #0008}
   figcaption{display:block;padding:22px 8px 0;color:#c3c9d6;font-size:15px}figcaption b{color:#fff;font-size:17px;margin-right:8px}
-  nav{position:absolute;top:26px;right:calc((100vw - 852px)/2);padding:0;background:none;width:270px}.ks{display:none}
+  body>nav{position:absolute;top:26px;right:calc((100vw - 852px)/2);padding:0;background:none;width:270px}.ks{display:none}
 }
 @media(prefers-reduced-motion:reduce){*{transition-duration:.01s!important}.w{animation-duration:.01s}}
 @media(prefers-reduced-transparency:reduce){.comp{backdrop-filter:none!important}}

@@ -1,0 +1,47 @@
+<skin name="RisuBard" by="기본" menu="anchor" window="center" page="right" side="left">
+<style>
+.app{--bg:#25263a;--side:#1d1e2f;--up:#363957;--fg:#f4f5fb;--soft:#b2b9d1;--line:#8c9cd638;--say:#ffcf7a;--key:#86aaff;--fill:#3765d8;--on:#fff;--mine:#30334f;--ball:#363957;--glass:#1d1e2f;--wiki:#ffd24a;--round:calc(18px*var(--r,1));--title:'Gowun Batang','Nanum Myeongjo',AppleMyungjo,serif;--lh:1.78}
+.app.light{--bg:#fdfcf8;--side:#f1efe8;--up:#fff;--fg:#1b1d30;--soft:#5b6079;--line:#2b2f5a24;--say:#9c5200;--key:#2f5fd0;--fill:#2f5fd0;--mine:#f0eee6;--ball:#eef0fa;--glass:#fff;--wiki:#ffc928}
+.m p-name,.leaf header p-title,[part=panel] p-heading,[part=home] p-title,.win p-title,p-heading,.leaf h1{font-family:var(--title);font-weight:700;letter-spacing:-.01em}
+/* 채팅: 턴 번호가 책의 쪽 번호처럼 앞에 온다 */
+p-open button{margin:10px 0 0 10px;border-radius:14px;background:var(--up)}
+.flow{padding:68px 20px 24px;scroll-padding-top:64px}
+.m+.m{margin-top:34px}.m p-face :is(button,.me){width:48px;height:60px;border-radius:12px}.m p-face img{object-position:center}.m header{margin-bottom:14px;gap:14px}.m p-name{font-size:20px}
+.m footer{margin-top:14px;gap:10px}.m p-turn{color:var(--wiki);font-family:var(--title);font-weight:700;font-size:16px}.app.light .m p-turn{color:var(--say)}.m p-model{flex:1;font-size:14px}.m p-tools button{min-width:44px}
+.m.c footer{position:relative}.m.c footer::before{content:'';position:absolute;left:0;top:-4px;width:40px;height:2px;background:var(--wiki)}
+.m.u{padding:16px 18px 4px;border-radius:var(--round);background:var(--mine)}.m.u header{margin-bottom:8px}.m.u p-face{display:none}.m.u p-name{font-size:16px;color:var(--soft)}.m.u footer{margin:0}
+.app[data-talk=msgr] .m.u{background:none;padding:0}.app[data-talk=msgr] .m.u header{display:none}
+.note{padding:12px 14px;border-radius:14px;border:1px solid color-mix(in oklab,var(--wiki) 45%,transparent);background:color-mix(in oklab,var(--wiki) 9%,transparent)}.note b{color:var(--wiki)}.app.light .note b{color:var(--say)}
+/* 입력칸 위에 떠 있는 줄 */
+.dock{padding:0 10px 10px;position:relative}
+[part=quick]{display:flex;justify-content:center;margin-bottom:8px}[part=quick] p-tools{padding:0 6px;border-radius:24px;background:var(--glass);box-shadow:0 0 0 1px var(--line),0 8px 24px #0004}[part=quick] button{border-radius:22px;min-width:42px}[part=quick] [data-a=turn]{background:var(--up);min-height:36px;padding:0 12px}
+.comp{border-radius:27px;background:var(--glass);padding:5px;box-shadow:0 0 0 1px var(--line),0 10px 30px #0005}.comp button{border-radius:22px}.comp [data-a=expand]{--icon:18px;color:var(--soft);min-width:38px}.comp.has p-wiki{display:none}.send{margin-right:6px}.comp.has .send{margin-right:0}
+.jump{right:8px;bottom:140px;border-radius:22px}.jump button{border-radius:22px}
+/* 옆 막대 */
+[part=rail]{background:color-mix(in oklab,var(--side) 72%,#000 10%);width:78px}.app.light [part=rail]{background:#e6e3d9}[part=rail] :is([data-a=list],[data-a=fold]){width:54px;border-radius:14px;background:var(--up)}[part=rail] [data-a=list]{background:var(--fill);color:#fff}
+[part=rail] p-tools button{width:60px;min-height:54px;border-radius:14px}[part=rail] :is([data-a=settings],[data-a=home],[data-a=play],[data-a=people],[data-a=power]){background:var(--up)}[part=rail] [data-a=power]{background:#7c2a35;color:#fff}[part=rail] [data-a=persona] svg{padding:6px;border-radius:13px;box-shadow:0 0 0 2px var(--key);--icon:42px}[part=rail] [data-a=vault] svg{--icon:42px;padding:6px;border-radius:13px;background:#fff}
+[part=rail] :is(img,[data-a=char]){width:54px;height:66px;border-radius:12px}[part=rail] img{object-fit:cover}[part=rail] [data-a=char][aria-pressed=true]{box-shadow:0 0 0 2px var(--side),0 0 0 4px var(--wiki)}[part=rail] p-people{padding-top:8px}[part=rail] [data-a=newchar]{width:54px;height:54px;border:1.5px solid var(--soft);border-radius:14px;flex:none}
+[part=panel]{padding:4px 12px 0}[part=panel] p-heading{font-size:22px}p-headtools button{background:var(--up);border-radius:14px}p-headtools button+button{margin-left:6px}
+[part=panel] p-tabs{background:var(--up);border-radius:16px;margin-bottom:12px;padding:2px}[part=panel] p-tabs button{min-width:0;border-radius:14px;--icon:18px}[part=panel] p-tabs [aria-pressed=true]{background:var(--fill);color:#fff}
+.chatbox{border:1px solid var(--line);border-radius:var(--round);padding:4px;margin-bottom:12px}.chatbox p-newchat{flex:none}.chatbox p-newchat button span{display:none}.chatbox>div{display:flex;align-items:center;border-bottom:1px solid var(--line);padding-left:10px}.chatbox>div{height:48px}.chatbox>div>p-value{flex:1;min-width:0;font-weight:700;color:var(--key);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.chatbox p-chatbar button{min-width:38px}.chatbox p-newchat button{min-width:38px;width:auto}
+[data-a=unfold] svg{transition:transform .3s cubic-bezier(.2,1.5,.4,1)}[data-a=unfold][aria-pressed=true] svg{transform:rotate(180deg)}
+[part=chat]{border-radius:14px;padding-right:2px;display:flex;align-items:center}[part=chat] p-name{flex:1}[part=chat] p-tools button{min-width:36px}
+[part=bind]{border-radius:14px;border:1px solid var(--line);padding:0 12px;margin-bottom:8px;min-height:50px}[part=bind] p-pick{color:var(--fg);font-weight:600}[part=bind] p-label{color:var(--soft);font-size:14px}[part=bind] p-more svg{--icon:16px;rotate:90deg;color:var(--soft)}p-binds .row{padding:6px 2px 12px}p-extra>button{border-radius:14px}
+/* 설정: 앱으로 돌아가기, 검색, 묶음 제목 */
+[part=settings] p-close{margin:0;padding:10px 8px 0;align-self:flex-start}[part=settings] p-close button{padding:0 14px 0 8px;font-weight:600;color:var(--key)}[part=settings] p-close button svg~span{display:inline}[part=settings] p-search{padding-top:4px}.q{border-radius:16px;min-height:48px}
+[part=group]{font-family:var(--title);font-size:17px;font-weight:700;color:var(--wiki);padding:26px 0 8px}.app.light [part=group]{color:var(--say)}[part=item]{min-height:52px;padding:0 12px;margin:0 -12px;border-radius:14px}[part=item] p-icon{color:var(--soft)}[part=item] p-next svg{--icon:16px}
+[part=page]>header{display:grid;grid-template-columns:44px minmax(0,1fr) 44px;min-height:60px;border-bottom:1px solid var(--line)}[part=page]>header p-title{text-align:center;font-size:17px;grid-column:2}[part=page]>header p-back{grid-column:1;grid-row:1}[part=page]>header p-close{grid-column:3}
+[part=page] h1{margin:0;padding:22px var(--pad) 6px;font-size:28px;line-height:1.25}.leaf p-tabs{margin:0 var(--pad) 12px;padding:4px;border-radius:18px;background:color-mix(in oklab,var(--fill) 26%,var(--bg))}.leaf p-tabs button{border-radius:14px;color:var(--fg)}.leaf p-tabs [aria-pressed=true]{background:var(--fill);color:#fff}
+[part=page] p-body{margin:0 var(--pad) var(--pad);padding:6px 16px 20px;border:1px solid var(--line);border-radius:var(--round)}[part=page][data-kind=people] p-body{border:0;padding:0;margin-bottom:0}
+.row+.row{border-top:1px solid var(--line)}.row :is(input:not([type=range]),select,textarea){border-radius:14px}.bs button{border-radius:14px}
+/* 메뉴와 창 */
+[part=menu]{border-radius:20px;background:var(--up);padding:8px}[part=menu] p-items>button{border-radius:14px}[part=menu] :is([data-a=wiki],[data-a=redo],[data-a=fix]) svg{color:var(--wiki)}
+.win header{padding-top:12px}.win[data-how=full] header{border-bottom:1px solid var(--line)}.win p-body{padding-top:12px}[part=choice]{background:var(--line);border-radius:16px}[part=window][data-kind=wiki] h4{font-family:var(--title);color:var(--wiki)}.app.light [part=window][data-kind=wiki] h4{color:var(--say)}[part=window][data-kind=wiki] [part=choice] p-icon{color:var(--wiki)}.app.light [part=window][data-kind=wiki] [part=choice] p-icon{color:var(--say)}
+[part=home] p-title{padding-top:76px;font-size:36px}[part=card]{background:var(--mine)}[part=card] img{height:76px;object-fit:cover}
+.app.standing .pane{background:linear-gradient(#0000 34%,var(--bg) 56%),var(--char-scene) center top/max(100%,46cqh) auto no-repeat,var(--bg)}.app.standing .pane::before{content:'';position:absolute;inset:0 0 auto;height:58%;opacity:1;background:var(--char-figure) center bottom/auto 100% no-repeat;-webkit-mask:linear-gradient(#000 62%,transparent 96%);mask:linear-gradient(#000 62%,transparent 96%)}.app.standing .flow{padding-top:52cqh;scroll-padding-top:48cqh;-webkit-mask:linear-gradient(transparent 44cqh,#000 49cqh);mask:linear-gradient(transparent 44cqh,#000 49cqh)}
+</style>
+<template part="panel"><div><header><p-heading></p-heading><p-headtools></p-headtools></header><p-tabs></p-tabs><div class="scroll"><div class="chatbox"><div><p-value of="chat"></p-value><p-newchat></p-newchat><p-chatbar></p-chatbar></div><p-chats></p-chats></div><p-binds></p-binds><p-extra></p-extra></div></div></template>
+<template part="settings"><div><p-close></p-close><p-search></p-search><p-list></p-list></div></template>
+<template part="page"><div><header><p-back></p-back><p-title></p-title><p-close></p-close></header><h1><p-heading></p-heading></h1><p-desc></p-desc><p-tabs></p-tabs><p-body></p-body></div></template>
+<template part="page" kind="people"><div><header><p-back></p-back><p-title></p-title><p-close></p-close></header><p-desc></p-desc><p-tabs></p-tabs><p-body></p-body></div></template>
+</skin>

@@ -1,0 +1,37 @@
+<skin name="PocketRisu" by="기본" menu="anchor" window="center" page="right" side="left">
+<style>
+.app{--bg:#282a36;--side:#21222c;--up:#363a47;--fg:#f8f8f2;--soft:#a9b1c2;--line:#6272a44d;--say:#ffb86c;--key:#6d9bff;--fill:#2b69df;--on:#fff;--mine:#30333f;--ball:#363b4a;--glass:#282a36;--round:calc(14px*var(--r,1));--lh:1.76}
+.app.light{--bg:#fff;--side:#f3f4f6;--up:#fff;--fg:#0f172a;--soft:#566072;--line:#0f172a24;--say:#a5470a;--key:#2563eb;--fill:#2563eb;--on:#fff;--mine:#f3f5f8;--ball:#eef1f6;--glass:#fff}
+/* 채팅: 얼굴과 이름이 한 줄, 글은 전체 폭, 끝에 선을 긋고 모델과 단추 */
+p-open button{background:var(--bg);border-radius:0 0 14px 0;border:solid var(--line);border-width:0 1px 1px 0;width:52px;height:48px}
+.flow{padding:64px 20px 20px;scroll-padding-top:60px}
+.m+.m{margin-top:32px}.m p-face :is(button,.me){width:44px;height:44px}.m header{margin-bottom:12px}
+.m footer{border-top:1px solid var(--line);margin-top:18px;padding-top:4px;flex-wrap:wrap;gap:0 12px}.m p-model{flex:1;min-width:96px;font-size:13px}
+.m.u{background:var(--mine);margin-inline:-20px;padding:18px 20px 6px;border-block:1px solid var(--line)}.m.u footer{border:0;margin:0;padding:0}.m.u+.m.c{margin-top:24px}.m.u p-face .me{border:1px solid var(--line);background:none}
+.app[data-talk=msgr] .m.u{background:none;border:0;padding-bottom:0}.app[data-talk=msgr] .m.u header{flex-direction:row-reverse}
+/* 입력칸: 알약 하나 */
+.dock{padding:8px 12px 12px;border-top:1px solid var(--line)}.comp{border-radius:27px;padding:4px;box-shadow:inset 0 0 0 1.5px var(--line);background:none;transition:box-shadow .2s}.comp:focus-within{box-shadow:inset 0 0 0 2px var(--key)}.comp button{border-radius:23px}.comp [data-a=expand]{color:var(--soft);--icon:18px}
+.jump{background:var(--bg);border:1px solid var(--line);box-shadow:none;border-right:0;right:0;border-radius:14px 0 0 14px}.jump button+button{border-top:1px solid var(--line);border-radius:0}
+/* 옆 막대 */
+.sidein>p-rail{border-right:1px solid var(--line)}[part=rail] :is([data-a=list],[data-a=fold],p-tools button){width:52px;border:1px solid var(--line);border-radius:12px}[part=rail] [data-a=list][aria-pressed=true]{background:var(--fill);color:#fff;border-color:transparent}[part=rail] p-tools{padding-top:8px;border-top:1px solid var(--line);width:100%}
+[part=rail] [data-a=char][aria-pressed=true]::before{content:'';position:absolute;left:-11px;top:12px;bottom:12px;width:5px;border-radius:0 4px 4px 0;background:var(--fg)}[part=rail] [data-a=newchar]{width:54px;height:54px;flex:none;border:1px dashed var(--soft);border-radius:27px}
+[part=panel]{padding:0}[part=panel] p-tabs{border-bottom:1px solid var(--line)}[part=panel] p-tabs [aria-pressed=true]{background:none}[part=panel] p-tabs button{border-radius:0;min-height:52px;position:relative}[part=panel] p-tabs [aria-pressed=true]::after,.leaf p-tabs [aria-pressed=true]::after{content:'';position:absolute;left:12px;right:12px;bottom:0;height:3px;border-radius:3px 3px 0 0;background:var(--key)}
+[part=panel] p-heading{padding:14px 16px}.scroll{padding:12px 12px 24px}p-newchat button{border:1px solid var(--line);border-radius:12px;min-height:48px}p-chats{padding-top:8px}
+[part=chat]{border-radius:10px;padding-right:4px}[part=chat].on{background:none;box-shadow:inset 3px 0 0 var(--key);border-radius:0;padding-left:15px}[part=chat] p-tools{margin-left:-12px}
+p-chatbar{border-block:1px solid var(--line);margin:8px 0 6px;color:var(--soft)}p-chatbar button{flex:1;min-width:0}p-binds>*{border-bottom:1px solid var(--line)}[part=bind] p-more svg{--icon:16px;color:var(--soft)}p-binds .row{padding:8px 0}p-binds .row p-label{font-size:15px;font-weight:400}p-extra{padding-top:12px}p-subtabs{border-bottom:1px solid var(--line)}
+/* 설정: 검색이 있고, 이름 오른쪽에 조절 단추 */
+[part=settings]>header,[part=page]>header{border-bottom:1px solid var(--line);min-height:60px;margin-bottom:12px}.leaf header p-title{font-size:21px}.q{border:1px solid var(--line);background:none}
+[part=item]{border-bottom:1px solid var(--line);min-height:52px;gap:16px}[part=item] p-icon{color:var(--soft)}[part=item] p-next svg{--icon:16px}[part=group]{color:var(--fg);padding-top:28px}.leaf p-list>hr{display:none}
+.leaf p-tabs{border-bottom:1px solid var(--line);padding-bottom:0;margin-bottom:4px}.leaf p-tabs button{position:relative;border-radius:0;min-height:48px}
+.row{border-bottom:1px solid var(--line);padding:14px 0}.row :is(input:not([type=range]),select,textarea){border:1px solid var(--line);background-color:transparent;border-radius:10px}.bs button{border:1px solid var(--line);background:none;border-radius:10px}
+.row:has(.sw+.num){flex-wrap:wrap}.sw+.num{order:-1}
+/* 메뉴와 창 */
+[part=menu]{background:var(--side);border:1px solid var(--line);border-radius:14px;padding:4px;box-shadow:0 14px 34px #0006}[part=menu] p-items>button{border-radius:10px}[part=menu] svg{color:var(--soft)}
+.win>*{background:var(--side);border:1px solid var(--line);border-radius:16px}.win header{border-bottom:1px solid var(--line);margin-bottom:10px;padding-bottom:8px}[part=choice]{background:none;border-radius:0;margin:0;border-bottom:1px solid var(--line)}[part=choice][aria-pressed=true]{box-shadow:inset 3px 0 0 var(--key)}
+[part=home] p-title{text-align:left;padding:72px 20px 12px;font-size:34px}[part=card]{background:none;border:1px solid var(--line)}[part=home] h4{border-top:1px solid var(--line);padding-top:20px;margin-top:20px}
+.app.standing .pane{background:linear-gradient(#0000 34%,var(--bg) 56%),var(--char-scene) center top/max(100%,46cqh) auto no-repeat,var(--bg)}.app.standing .pane::before{content:'';position:absolute;inset:0 0 auto;height:58%;opacity:1;background:var(--char-figure) center bottom/auto 100% no-repeat;-webkit-mask:linear-gradient(#000 62%,transparent 96%);mask:linear-gradient(#000 62%,transparent 96%)}.app.standing .flow{padding-top:52cqh;scroll-padding-top:48cqh;-webkit-mask:linear-gradient(transparent 44cqh,#000 49cqh);mask:linear-gradient(transparent 44cqh,#000 49cqh)}
+</style>
+<template part="screen"><div><p-log></p-log><p-open></p-open><p-jump></p-jump><div class="dock"><p-composer></p-composer></div></div></template>
+<template part="message"><article><header><p-face></p-face><p-name></p-name></header><p-text></p-text><p-note></p-note><footer><p-model></p-model><p-tools></p-tools></footer></article></template>
+<template part="chat"><div><p-name></p-name><p-tools></p-tools></div></template>
+</skin>

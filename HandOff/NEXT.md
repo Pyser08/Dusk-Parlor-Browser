@@ -34,12 +34,15 @@ PARLOR_TARGET=http://127.0.0.1:7777 PARLOR_PROFILE=.parlor-profile-risubard npm 
 | `server/client/mirror.js` | 폰에서 화면을 다시 그리고 입력을 보냄. **화면 설정 기능이 들어갈 곳** |
 | `server/test/mirror.test.mjs` | 전체 시험. 마지막 시험이 무작위로 바꿔 폰과 서버 화면을 비교함 |
 | `server/src/images.mjs` | 폰으로 가는 그림 줄이기 |
+| `HandOff/mockups/app.js`, `skin.js` | 새 화면 견본과 스킨 엔진. 제품에 옮길 바탕 |
 | `server/bench/chat.mjs` | 성능 재기 `npm run bench` (리눅스 전용) |
 
 ## 다음 할 일
 순서와 이유는 GOALS.md의 '두 벌 화면'과 '전망'에 있어요.
-1. [ ] 새 화면 고르기. 견본은 만들었어요([mockups/index.html](mockups/index.html), 세 리스 × 글/메신저). 사용자가 고르거나 섞어 달라고 하면 고친 뒤 실제로 넣어요.
-2. [ ] 바탕 만들기: 자리 나누기(새 것 / 기존 / 숨김), 데이터 읽는 통로, 고른 것 저장, 세 리스 어댑터
+1. [ ] 새 화면 고르기. 두 번째 견본을 만들었어요([mockups/index.html](mockups/index.html)). 원래 리스의 배치와 용어를 따르고, 설정 화면과 앱 스킨(파일로 형태까지 바꾸기)이 들어 있어요. 사용자 답을 듣고 고친 뒤 실제로 넣어요.
+   - 견본 스킨은 `mockups/skins/`에 있어요. 스킨이나 `docs/parlor-skin/SKILL.md`를 고치면 `node HandOff/mockups/skins/build.mjs`를 꼭 돌려요.
+   - 설명서만 보고 다른 AI가 스킨을 잘 만드는지는 아직 시험 안 했어요.
+2. [ ] 바탕 만들기: 자리 나누기(새 것 / 기존 / 숨김), 데이터 읽는 통로, 고른 것 저장, 세 리스 어댑터, 설정 화면 읽어 그리기(GOALS.md '설정 화면을 그리는 방법')
 3. [ ] 새 화면 한 벌, 이어서 요소 고르기 화면과 세부 설정
 4. [ ] 앱과 자동 연결(아이폰부터). 등록은 QR 또는 8자리 코드(숫자, 대문자)로 한 번(GOALS.md '우리 연결')
 5. [ ] 처리할 곳(서버/기기) 고르기, 리스 본체 간섭
