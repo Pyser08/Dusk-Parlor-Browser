@@ -1409,6 +1409,15 @@ test('부드러운 스크롤은 목적지만 받아 폰이 스스로 움직이�
   await evalOn(`document.querySelector('#mine')?.remove(); 1`);
 });
 
+test('리스가 오래 멈추면 무엇 때문이었는지 상태에 적힘', async () => {
+  await mirror.evaluate(`new Promise((done) => requestAnimationFrame(function slowSave() { const e = performance.now() + 450; while (performance.now() < e); setTimeout(done, 200); }))`);
+  const cookie = await loginCookie();
+  const get = async () => (await (await fetch(`http://127.0.0.1:${mirror.port}/__parlor/stats`, { headers: { cookie } })).json())['리스가 멈춘 때'];
+  for (let i = 0; i < 30 && !(await get()).length; i++) await new Promise((r) => setTimeout(r, 100));
+  const [last] = await get();
+  assert.ok(last.ms >= 400 && /slowSave|FrameRequestCallback/.test(last.by[0]), JSON.stringify(last));
+});
+
 test('PC에서 저장한 뒤 폰이 들어오면 리스를 새로 열어 최신을 보여 주고, 아니면 쓰던 화면 그대로 둠', async () => {
   const count = (n) => waitFor(`document.querySelector('#b')?.textContent === 'count:${n}'`, 15000);
   const open = async () => { await tab.send('Page.navigate', { url: `http://127.0.0.1:${mirror.port}/__parlor/` }); await waitFor(`/^count:/.test(document.querySelector('#b')?.textContent)`, 15000); };

@@ -402,6 +402,16 @@
     }
   }, 200);
 
+  // 리스가 0.3초 넘게 멈추면 무엇 때문이었는지 적어 둔다(/__parlor/stats). 대화 내용은 담지 않고 부른 것과 함수 이름만
+  try {
+    if (window === top) new PerformanceObserver((l) => {
+      for (const e of l.getEntries()) if (e.duration >= 300) window.__parlorEmit(JSON.stringify({ stall: {
+        ms: Math.round(e.duration), at: Math.round(performance.timeOrigin + e.startTime),
+        by: [...e.scripts].sort((a, b) => b.duration - a.duration).slice(0, 3).map((s) => `${Math.round(s.duration)}ms ${String(s.invoker).slice(0, 60)} ${s.sourceFunctionName} ${String(s.sourceURL).split(/[?#]/)[0].split('/').pop().slice(0, 40)}:${s.sourceCharPosition}`),
+      } }));
+    }).observe({ type: 'long-animation-frame' });
+  } catch {}
+
   // 서버 화면은 아무도 보지 않으므로 그리지 않는다. 투명(opacity:0)이면 배치·누르기 판정은 그대로 되고
   // Chrome이 흐림·그림자·움직이는 배경 등을 실제로 칠하는 일만 건너뛴다.
   // 문서에 태그를 넣지 않는 방식(adoptedStyleSheets)이라 폰으로는 전해지지 않는다.

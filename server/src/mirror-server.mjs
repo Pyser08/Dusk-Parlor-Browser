@@ -62,7 +62,7 @@ export async function startMirror(o) {
   // 서버 → 폰 메시지: { f: 프레임 키, ops: [...] }. 최상위 프레임 키는 'top'.
   const dbg = process.env.PARLOR_DEBUG ? (...a) => console.error('[dbg]', ...a) : () => {};
   // 상태(/__parlor/stats): 최근 1분 동안 폰으로 보낸 양과 종류, 최근 입력 처리 시간
-  const stats = { sent: [], wire: [], events: [] };
+  const stats = { sent: [], wire: [], events: [], stalls: [] };
   const statSent = (bytes, kind) => {
     const now = Date.now();
     stats.sent.push([now, bytes, kind]);
@@ -254,6 +254,10 @@ export async function startMirror(o) {
   async function setupSession(sess, parentSess) {
     sess.on((m) => {
       if (m.method === 'Runtime.bindingCalled' && m.params.name === '__parlorEmit') {
+        if (m.params.payload.startsWith('{"stall":')) {
+          try { const { ms, at, by } = JSON.parse(m.params.payload).stall; stats.stalls.push({ at: new Date(at).toISOString().slice(11, 19), ms, by }); if (stats.stalls.length > 40) stats.stalls.shift(); } catch {}
+          return;
+        }
         const ck = `${sess.id}:${m.params.executionContextId}`;
         const key = keyByContext.get(ck);
         if (key) broadcast(key, m.params.payload);
@@ -984,6 +988,7 @@ export async function startMirror(o) {
           '종류별': Object.fromEntries(Object.entries(byKind).sort((a, b) => b[1] - a[1]).map(([k, v]) => [k, kb(v)])),
           '그림(켠 뒤로)': shrinker ? `${shrinker.stats.count}장, 원본 ${kb(shrinker.stats.from)} → ${kb(shrinker.stats.to)}` : '줄이지 않음',
           '최근 입력(기다림·처리 ms)': stats.events.slice().reverse(),
+          '리스가 멈춘 때': stats.stalls.slice().reverse(),
           '서버 리수 JS 메모리': m.JSHeapUsedSize ? Math.round(m.JSHeapUsedSize / 1048576) + 'MB' : '?',
           '서버 리수 DOM 노드 수': m.Nodes ?? '?',
           '연결된 폰': clients.size,
