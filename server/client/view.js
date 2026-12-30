@@ -210,6 +210,7 @@
   // html에 붙인 표시는 리스가 화면을 통째로 다시 보내면 지워지므로 매번 확인한다
   function dress() {
     P.hooks.scaled = any();
+    P.hooks.paged = kind === 'bard'; // 옛 말을 쪽으로 나눠 보는 리스
     for (const h of [host, P.UI.host]) h.toggleAttribute('data-light', any() && !isDark());
     const want = any() ? { 'data-view': kind, 'data-tone': opt.tone === 'risu' ? 'risu' : isDark() ? 'dark' : 'light', 'data-talk': opt.talk, 'data-font': opt.font, ...(/Android/.test(navigator.userAgent) ? { 'data-android': '' } : {}) } : {};
     for (const k of ['data-view', 'data-tone', 'data-talk', 'data-font', 'data-android']) want[k] == null ? html.removeAttribute(k) : html.getAttribute(k) !== want[k] && html.setAttribute(k, want[k]);

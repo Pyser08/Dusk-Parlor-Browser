@@ -29,7 +29,8 @@ html[data-view] :has(>[part=screen]){background:var(--bg)!important}
 html[data-view] [data-bits-floating-content-wrapper]:has([data-tooltip-content]){display:none!important}
 html[data-view] :has(>[part=screen])>[part=screen]{background:none!important}
 [data-s=open]{left:0!important;top:calc(10px + var(--sat))!important;width:48px!important;height:44px!important;border:0!important;border-radius:0 24px 24px 0!important;background:var(--glass)!important;color:var(--fg)!important;box-shadow:0 4px 18px #0004;display:flex;align-items:center;justify-content:center;z-index:20}
-.chat-message-container{content-visibility:auto;contain-intrinsic-size:auto 320px}
+/* 화면 밖 말은 그리지 않다가 한가할 때 하나씩 그려 둔다(mirror.js의 warm). 그때 높이가 바뀌어도 읽던 자리가 밀리지 않으려면 overflow-anchor가 있어야 한다 */
+@supports (overflow-anchor:auto){.chat-message-container{content-visibility:auto;contain-intrinsic-size:auto 320px}.chat-message-container[data-warm]{content-visibility:visible}.default-chat-screen{overflow-anchor:auto!important}}
 [part=message]{display:grid!important;grid-template-columns:44px minmax(0,1fr) auto;grid-template-areas:'face name tools' '. model model' '. text text' '. edit edit';justify-content:stretch!important;align-items:center;gap:0 14px;max-width:712px!important;margin:0 auto!important;padding:14px 16px!important;border-top:0;position:relative;background:none!important}
 [part=message]>*{color:var(--fg)}
 [part=message] [data-s=face]{grid-area:face;width:44px!important;height:44px!important;min-width:0!important;border-radius:16px!important;overflow:hidden;background-size:cover!important;background-position:center!important;box-shadow:0 0 0 2px var(--bg),0 0 0 4px color-mix(in oklab,var(--key) 60%,transparent)!important;margin:0!important;object-fit:cover}

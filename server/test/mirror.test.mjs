@@ -1356,12 +1356,12 @@ test('폰에서 민 스크롤은 메아리로 돌아오지 않고, 리스가 스
   await waitFor(`!!document.querySelector('#roll')`);
   const zz = (ms) => new Promise((r) => setTimeout(r, ms));
   // 미는 동안 서버의 자리가 폰을 뒤로 끌지 않는다
-  const back = await evalOn(`new Promise((done) => { const d = document.querySelector('#roll'); let at = 0, n = 0, bad = 0; const go = setInterval(() => { if (d.scrollTop < at - 1) bad++; at += 40; d.scrollTo({ top: at, behavior: 'instant' }); if (++n === 50) { clearInterval(go); setTimeout(() => done(bad + (d.scrollTop < at - 1 ? 100 : 0)), 600); } }, 16); })`);
+  const back = await evalOn(`new Promise((done) => { const d = document.querySelector('#roll'); let at = 0, n = 0, bad = 0; const go = setInterval(() => { d.dispatchEvent(new WheelEvent('wheel', { bubbles: true })); if (d.scrollTop < at - 1) bad++; at += 40; d.scrollTo({ top: at, behavior: 'instant' }); if (++n === 50) { clearInterval(go); setTimeout(() => done(bad + (d.scrollTop < at - 1 ? 100 : 0)), 600); } }, 16); })`);
   assert.equal(back, 0);
   assert.equal(await mirror.evaluate(`document.querySelector('#roll').scrollTop`), 2000);
   // 서버가 한참 멈췄다 풀려도 옛 자리로 돌아가지 않고, 밀린 신호는 합쳐져서 몇 번만 간다
   await mirror.evaluate(`ROLLS.length = 0; setTimeout(() => { const e = performance.now() + 1500; while (performance.now() < e); }, 0); 1`);
-  await evalOn(`new Promise((done) => { const d = document.querySelector('#roll'); let n = 0; const go = setInterval(() => { d.scrollTo({ top: 2000 + ++n * 50, behavior: 'instant' }); if (n === 40) { clearInterval(go); done(1); } }, 20); })`);
+  await evalOn(`new Promise((done) => { const d = document.querySelector('#roll'); let n = 0; const go = setInterval(() => { d.dispatchEvent(new WheelEvent('wheel', { bubbles: true })); d.scrollTo({ top: 2000 + ++n * 50, behavior: 'instant' }); if (n === 40) { clearInterval(go); done(1); } }, 20); })`);
   await zz(1500);
   assert.equal(await evalOn(`document.querySelector('#roll').scrollTop`), 4000);
   assert.equal(await mirror.evaluate(`document.querySelector('#roll').scrollTop`), 4000);
@@ -1373,6 +1373,40 @@ test('폰에서 민 스크롤은 메아리로 돌아오지 않고, 리스가 스
   await mirror.evaluate(`document.querySelector('#roll').scrollTo({ top: 4000, behavior: 'instant' })`);
   await waitFor(`document.querySelector('#roll').scrollTop === 4000`);
   await mirror.evaluate(`document.querySelector('#roll').remove()`);
+});
+
+test('부드러운 스크롤은 목적지만 받아 폰이 스스로 움직이고, 채팅은 높이가 달라도 같은 말에 맞춤', async () => {
+  const zz = (ms) => new Promise((r) => setTimeout(r, ms));
+  await mirror.evaluate(`(() => { const d = document.createElement('div'); d.id = 'talk'; d.className = 'default-chat-screen'; d.style.cssText = 'height:300px;overflow-y:auto;display:flex;flex-direction:column-reverse';
+    d.innerHTML = '<div style="display:flex;flex-direction:column-reverse">' + Array.from({ length: 30 }, (_, i) => '<div data-chat-index="' + (29 - i) + '" class="talkline" style="flex:none">' + (29 - i) + '</div>').join('') + '</div>';
+    const s = document.createElement('style'); s.id = 'talkcss'; s.textContent = '.talkline{height:200px}'; document.head.append(s); document.body.prepend(d); })()`);
+  await waitFor(`document.querySelectorAll('#talk .talkline').length === 30`);
+  // 앞에서 밀던 상자를 폰이 다시 쓰기도 한다. 그 뒤에 무엇을 눌렀으면 저절로 생긴 스크롤은 보내지 않는다
+  await evalOn(`Parlor.post('event', { f: 'top', type: 'key', i: 0, key: 'F13' }); 1`);
+  // 폰에서만 말이 더 길다
+  await evalOn(`(() => { const s = document.createElement('style'); s.id = 'mine'; s.textContent = '.talkline{height:260px!important}'; document.documentElement.append(s); return 1; })()`);
+  const top = (n) => `(() => { const c = document.querySelector('#talk'), m = document.querySelector('[data-chat-index="${n}"]'); return Math.round(m.getBoundingClientRect().top - c.getBoundingClientRect().top); })()`;
+  // 리스가 10번 말의 처음으로 부드럽게 옮기면 폰도 10번 말의 처음에 선다. 가는 길은 폰이 촘촘히 그린다
+  await evalOn(`window.STEP = 0; document.querySelector('#talk').addEventListener('scroll', () => STEP++); 1`);
+  await mirror.evaluate(`(() => { const c = document.querySelector('#talk'), m = document.querySelector('[data-chat-index="10"]'); c.scrollTo({ top: c.scrollTop + m.getBoundingClientRect().top - c.getBoundingClientRect().top, behavior: 'smooth' }); })()`);
+  await waitFor(`Math.abs(${top(10)}) <= 2`);
+  await zz(500);
+  assert.ok(Math.abs(await evalOn(top(10))) <= 2, '폰 ' + await evalOn(top(10)));
+  assert.ok(Math.abs(await mirror.evaluate(top(10))) <= 2, '서버 ' + await mirror.evaluate(top(10)));
+  assert.ok(await evalOn('STEP') > 12, '걸음 ' + await evalOn('STEP'));
+  // 폰에서 5번 말 한가운데로 밀면 서버도 5번 말 한가운데로 간다
+  await evalOn(`(() => { const c = document.querySelector('#talk'), m = document.querySelector('[data-chat-index="5"]'); c.dispatchEvent(new WheelEvent('wheel', { bubbles: true })); c.scrollTo({ top: c.scrollTop + m.getBoundingClientRect().top - c.getBoundingClientRect().top + 130, behavior: 'instant' }); return 1; })()`);
+  await zz(500);
+  assert.ok(Math.abs(await mirror.evaluate(top(5)) + 100) <= 3, '서버 ' + await mirror.evaluate(top(5)));
+  // 맨 위에 거의 오면 리스가 옛 말을 더 그리게 맨 위에 잠깐 닿았다가 제자리로 돌아온다
+  await mirror.evaluate(`window.UP = 0; { const c = document.querySelector('#talk'); c.addEventListener('scroll', () => { if (c.scrollHeight - c.clientHeight + c.scrollTop < 100) UP++; }); }`);
+  await evalOn(`(() => { const c = document.querySelector('#talk'), m = document.querySelector('[data-chat-index="2"]'); c.scrollTo({ top: c.scrollTop + m.getBoundingClientRect().top - c.getBoundingClientRect().top, behavior: 'instant' }); return 1; })()`);
+  await zz(600);
+  assert.ok(await mirror.evaluate('UP') >= 1);
+  assert.ok(Math.abs(await mirror.evaluate(top(2))) <= 3, '서버 ' + await mirror.evaluate(top(2)));
+  assert.ok(Math.abs(await evalOn(top(2))) <= 3, '폰 ' + await evalOn(top(2)));
+  await mirror.evaluate(`document.querySelector('#talk').remove(); document.querySelector('#talkcss').remove()`);
+  await evalOn(`document.querySelector('#mine')?.remove(); 1`);
 });
 
 test('PC에서 저장한 뒤 폰이 들어오면 리스를 새로 열어 최신을 보여 주고, 아니면 쓰던 화면 그대로 둠', async () => {

@@ -110,6 +110,8 @@
     ids.delete(old);
     ids.set(n, i);
     byId.set(i, new WeakRef(n));
+    // 폰은 같은 상자로 알고 있으니 스크롤 번호도 물려준다. 안 그러면 서버가 보낸 자리를 옛것으로 알고 버린다
+    if (rolled.has(old)) rolled.set(n, { q: rolled.get(old).q, x: NaN, y: NaN });
     if (n.nodeType === 3) {
       if (n.data !== old.data) {
         ops.push(old.data && n.data.startsWith(old.data)
@@ -454,9 +456,80 @@
   const scrolls = new Map();
   const rolled = new WeakMap(); // 요소 → 폰이 마지막으로 시킨 스크롤 { q: 번호, x, y: 그 결과 자리 }
   let scrollQueued = false;
+
+  // 채팅에서는 자리를 '맨 위에서 몇 픽셀'이 아니라 '어느 말의 어디'로 주고받는다. 폰과 서버는 말의 높이가 다를 수 있다.
+  // spot: dy만큼 더 움직였을 때 맨 위에 걸리는 말(a)과 그 말이 위로 숨은 몫(f). aim: 그 자리가 되는 scrollTop. mirror.js에도 같은 것이 있다
+  const spot = (t, dy = 0, end = false) => {
+    if (!t.matches?.('.default-chat-screen')) return null;
+    const R = t.getBoundingClientRect();
+    let hit = null;
+    for (const n of t.querySelectorAll('[data-chat-index]')) {
+      const a = known(n), r = n.getBoundingClientRect(), top = r.top - R.top - dy;
+      if (!a || !r.height) continue;
+      if (end && Math.abs(r.bottom - R.bottom - dy) < 2) return { a, e: 1 };
+      if (top < 2 && top + r.height > 2) hit = { a, f: Math.max(0, -top / r.height) };
+    }
+    return hit;
+  };
+  const aim = (t, m) => {
+    const n = m.a && node(m.a);
+    if (!n || !t.contains(n)) return NaN;
+    const R = t.getBoundingClientRect(), r = n.getBoundingClientRect();
+    return t.scrollTop + (m.e ? r.bottom - R.bottom : r.top - R.top + (m.f || 0) * r.height);
+  };
+
+  // 부드럽게 움직이라는 명령은 가는 길을 토막토막 보내지 않고 목적지만 보내, 폰이 스스로 부드럽게 움직이게 한다
+  const gliding = new Map(); // 요소 → { x, y: 갈 자리(모르면 없음), t: 잊을 때 }
+  const glide = (t, o) => {
+    gliding.set(t, { ...o, t: performance.now() + 3000 });
+    const r = rolled.get(t);
+    if (r) r.x = r.y = NaN;
+  };
+  const glides = (t) => { const g = gliding.get(t); if (g && performance.now() > g.t) gliding.delete(t); return gliding.has(t); };
+  for (const [k, by] of [['scrollTo', 0], ['scroll', 0], ['scrollBy', 1]]) {
+    const was = Element.prototype[k];
+    Element.prototype[k] = function (o, ...rest) {
+      const i = known(this);
+      if (i && o && typeof o === 'object') {
+        if (o.behavior !== 'smooth') gliding.delete(this);
+        else try {
+          const mx = this.scrollWidth - this.clientWidth, my = this.scrollHeight - this.clientHeight, S = getComputedStyle(this);
+          const back = S.flexDirection === 'column-reverse', side = S.direction === 'rtl' || S.flexDirection === 'row-reverse';
+          const to = (v, now, max, neg) => { const q = Number.isFinite(+v) && v != null ? +v + (by ? now : 0) : now; return neg ? Math.min(0, Math.max(-max, q)) : Math.max(0, Math.min(max, q)); };
+          const x = to(o.left, this.scrollLeft, mx, side), y = to(o.top, this.scrollTop, my, back);
+          if (Math.abs(x - this.scrollLeft) > 1 || Math.abs(y - this.scrollTop) > 1) {
+            flush();
+            glide(this, { x, y });
+            emit([{ op: 'scroll', g: 1, i, q: rolled.get(this)?.q, x, y, mx, my, ...spot(this, y - this.scrollTop, true) }]);
+          }
+        } catch {}
+      }
+      return was.call(this, o, ...rest);
+    };
+  }
+  const into = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = function (o) {
+    const i = o?.behavior === 'smooth' && known(this);
+    if (i) try {
+      flush();
+      for (let p = this.parentElement; p; p = p.parentElement) if (known(p) && (p.scrollHeight > p.clientHeight + 1 || p.scrollWidth > p.clientWidth + 1)) glide(p, {});
+      emit([{ op: 'into', i, b: o.block, l: o.inline }]);
+    } catch {}
+    return into.call(this, o);
+  };
+  document.addEventListener('scrollend', (e) => {
+    const t = e.target === document ? document.scrollingElement : e.target, g = gliding.get(t);
+    if (!g) return;
+    gliding.delete(t);
+    // 가다가 다른 데서 멈췄으면 그 자리를 알린다
+    if (g.y != null && (Math.abs(t.scrollTop - g.y) > 1.5 || Math.abs(t.scrollLeft - g.x) > 1.5)) queueScroll(t);
+  }, true);
   document.addEventListener('scroll', (e) => {
     const t = e.target === document ? document.scrollingElement : e.target;
-    const i = t && known(t);
+    if (t && !glides(t)) queueScroll(t);
+  }, true);
+  function queueScroll(t) {
+    const i = known(t);
     if (!i) return;
     scrolls.set(i, t);
     if (scrollQueued) return;
@@ -470,13 +543,14 @@
         const x = t.scrollLeft, y = t.scrollTop, r = rolled.get(t);
         // 폰이 시킨 그대로면 돌려보내지 않는다. 메아리가 되어 그 사이 더 민 화면을 도로 끌어당긴다
         if (r && Math.abs(r.x - x) < 1.5 && Math.abs(r.y - y) < 1.5) continue;
+        if (glides(t)) continue;
         if (r) r.x = r.y = NaN; // 리스가 옮긴 뒤 다시 그 자리로 오는 것은 알려야 한다
-        ops.push({ op: 'scroll', i, q: r?.q, x, y, mx: t.scrollWidth - t.clientWidth, my: t.scrollHeight - t.clientHeight });
+        ops.push({ op: 'scroll', i, q: r?.q, x, y, mx: t.scrollWidth - t.clientWidth, my: t.scrollHeight - t.clientHeight, ...spot(t) });
       }
       scrolls.clear();
       emit(ops);
     }, 30);
-  }, true);
+  }
 
   function snap() {
     mo.takeRecords();
@@ -646,8 +720,18 @@
       const n = ev.i ? node(ev.i) : document.scrollingElement;
       if (!n) return;
       if (ev.type === 'scroll') {
-        n.scrollTo({ left: ev.x, top: Number.isFinite(ev.ry) ? ev.ry * (n.scrollHeight - n.clientHeight) : ev.y, behavior: 'instant' });
-        rolled.set(n, { q: ev.q, x: n.scrollLeft, y: n.scrollTop });
+        gliding.delete(n);
+        const put = (y) => { n.scrollTo({ left: ev.x, top: y, behavior: 'instant' }); rolled.set(n, { q: ev.q, x: n.scrollLeft, y: n.scrollTop }); };
+        const my = n.scrollHeight - n.clientHeight;
+        const go = () => {
+          const at = Math.abs(ev.y) < 1.5 ? 0 : ev.my && Math.abs(ev.y) > ev.my - 1.5 ? Math.sign(ev.y) * (n.scrollHeight - n.clientHeight) : aim(n, ev);
+          put(Number.isFinite(at) ? at : Number.isFinite(ev.ry) ? ev.ry * (n.scrollHeight - n.clientHeight) : ev.y);
+        };
+        // 폰이 맨 위에 거의 왔다. 리스는 맨 위에 닿아야 옛 말을 더 그리므로, 잠깐 닿았다가 제자리로 온다
+        if (ev.up && ev.y < 0 && my + n.scrollTop > 100) {
+          put(-my);
+          n.addEventListener('scroll', () => { if (rolled.get(n)?.q === ev.q) go(); }, { once: true });
+        } else go();
         return;
       }
       if (ev.type === 'input' || ev.type === 'change') {

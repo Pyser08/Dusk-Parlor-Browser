@@ -15,7 +15,11 @@
   let pressed = 0;                  // 폰에서 마지막으로 누르거나 친 때(스크롤은 빼고)
   const post = (path, body) => {
     const roll = path === 'event' && body.type === 'scroll';
-    if (roll && waiting?.i === body.i && waiting.f === body.f) return Object.assign(waiting, body), chain;
+    if (roll && waiting?.i === body.i && waiting.f === body.f) {
+      for (const k of Object.keys(waiting)) delete waiting[k];
+      Object.assign(waiting, body);
+      return chain;
+    }
     waiting = roll ? body : null;
     if (path === 'event' && !roll && body.type !== 'hover') pressed = performance.now();
     flying++;
@@ -44,8 +48,20 @@
   const touched = new WeakMap(); // 요소 → 폰에서 마지막으로 민 때
   const rolled = new WeakMap();  // 요소 → 폰이 마지막으로 보낸 스크롤의 번호
   let rolls = 0;
+  let hand = -1e4, under = null; // 마지막으로 손으로 민 때(손가락, 휠, 글쇠, 마우스로 잡은 막대)와 그 밑의 요소. 그냥 누른 것은 아니다
+  const gliding = new Map();     // 폰이 부드럽게 움직이는 중인 요소 → 그 명령
+  const pushed = (win) => {
+    const on = (k, f) => win.addEventListener(k, f, { capture: true, passive: true });
+    const at = (e) => { hand = performance.now(); under = e.target?.nodeType === 1 ? e.target : null; };
+    const push = (e) => { at(e); gliding.clear(); };
+    on('touchmove', push);
+    on('wheel', push);
+    on('keydown', at);
+    on('pointerdown', (e) => { if (e.pointerType === 'mouse') at(e); });
+    on('touchend', () => { if (performance.now() - hand < 500) hand = performance.now(); }); // 손을 떼도 한동안 미끄러진다
+  };
   // 새 화면(view.js)이 끼어드는 자리. after: 화면이 바뀐 뒤, scaled: 서버와 배치가 다름
-  const hooks = { scaled: false, after: null };
+  const hooks = { scaled: false, after: null, paged: false };
 
   const drag = { on: false, suppress: false };
 
@@ -597,11 +613,85 @@
         // 다 봤더라도 지금 미는 중이면 폰이 먼저다. 민 뒤에 단추를 눌렀으면(맨 아래로 등) 서버를 따른다
         const t = touched.get(n);
         if (t && t > pressed && performance.now() - t < (hooks.scaled ? 1200 : 300)) return;
-        // 새 화면은 서버와 높이가 달라서 비율로 맞춘다
-        const y = hooks.scaled && op.my > 0 ? (op.y / op.my) * (n.scrollHeight - n.clientHeight) : op.y;
-        lastScroll.set(n, { x: op.x, y });
-        n.scrollTo({ left: op.x, top: y, behavior: 'instant' });
+        if (op.g) glide(n, op); else place(n, op);
+      } else if (op.op === 'into') {
+        n.scrollIntoView({ behavior: 'smooth', block: op.b || 'start', inline: op.l || 'nearest' });
       }
+    }
+
+    // 채팅의 자리는 '어느 말의 어디'로 주고받는다(agent.js의 spot·aim과 같은 것)
+    const chatty = (t) => t.matches?.('.default-chat-screen');
+    const mark = (t) => {
+      const R = t.getBoundingClientRect();
+      let hit = null;
+      for (const n of t.querySelectorAll('[data-chat-index]')) {
+        const a = idOf.get(n), r = n.getBoundingClientRect(), top = r.top - R.top;
+        if (a && top < 2 && top + r.height > 2) hit = { a, f1: Math.max(0, -top / r.height) };
+      }
+      return hit;
+    };
+    // 서버가 정한 자리가 폰에서는 어디인지. 끝은 끝으로, 채팅은 같은 말로, 새 화면은 높이가 달라서 비율로 맞춘다
+    function spot(n, op) {
+      const my = n.scrollHeight - n.clientHeight;
+      if (Math.abs(op.y) < 1.5) return 0;
+      if (op.my > 0 && Math.abs(op.y) > op.my - 1.5) return Math.sign(op.y) * my;
+      const m = op.a && nodes.get(op.a);
+      if (m && n.contains(m)) {
+        const R = n.getBoundingClientRect(), r = m.getBoundingClientRect();
+        return n.scrollTop + (op.e ? r.bottom - R.bottom : r.top - R.top + (op.f || 0) * r.height);
+      }
+      return hooks.scaled && op.my > 0 ? (op.y / op.my) * my : op.y;
+    }
+    function place(n, op) {
+      gliding.delete(n);
+      n.scrollTo({ left: op.x, top: spot(n, op), behavior: 'instant' });
+      lastScroll.set(n, { x: n.scrollLeft, y: n.scrollTop });
+    }
+    // 가는 동안 안 그려 둔 말이 나타나 높이가 바뀔 수 있으니, 다 가면 남은 만큼 이어서 더 간다
+    function glide(n, op) {
+      gliding.set(n, op);
+      let y = NaN, more = 2;
+      const go = () => n.scrollTo({ left: op.x, top: spot(n, op), behavior: 'smooth' });
+      const rest = () => {
+        if (gliding.get(n) !== op) return n.removeEventListener('scrollend', rest);
+        if (Math.abs(spot(n, op) - n.scrollTop) > 1.5) { if (more-- > 0) return go(); place(n, op); }
+        n.removeEventListener('scrollend', rest);
+        gliding.delete(n);
+        lastScroll.set(n, { x: n.scrollLeft, y: n.scrollTop });
+      };
+      // scrollend를 모르거나 움직일 것이 없던 때에도 끝나게 지켜본다
+      const look = () => {
+        if (gliding.get(n) !== op) return;
+        if (n.scrollTop === y) rest(); else y = n.scrollTop;
+        if (gliding.get(n) === op) setTimeout(look, 150);
+      };
+      n.addEventListener('scrollend', rest);
+      go();
+      setTimeout(look, 150);
+    }
+
+    // 화면 밖 말은 그리지 않고 두었다가(view.css) 한가할 때 가까운 것부터 하나씩 그려 높이를 알아 둔다.
+    // 그러면 밀 때 그 자리에서 그리느라 멈칫하지 않고, 스크롤 막대와 자리도 맞는다
+    const warmed = new WeakSet();
+    const idle = (f) => (window.requestIdleCallback ? requestIdleCallback(f, { timeout: 1500 }) : setTimeout(f, 60));
+    let warming = false, many = 1; // many: 한 번에 그릴 수. 폰이 빠르면 늘린다
+    const warm = () => { if (!warming && key === 'top' && document.querySelector('.chat-message-container')) { warming = true; idle(warmOne); } };
+    function warmOne() {
+      if (performance.now() - hand < 250 || gliding.size) { setTimeout(() => idle(warmOne), 200); return; }
+      const left = [];
+      for (const n of document.querySelectorAll('.default-chat-screen .chat-message-container')) {
+        if (warmed.has(n)) continue;
+        const r = n.getBoundingClientRect(), d = Math.max(r.top - innerHeight, -r.bottom, 0);
+        if (d) left.push([d, n]); else warmed.add(n); // 보이는 것은 이미 그려져 있다
+      }
+      if (!left.length) { warming = false; return; }
+      const now = left.sort((a, b) => a[0] - b[0]).slice(0, many).map((x) => x[1]);
+      for (const n of now) { warmed.add(n); n.setAttribute('data-warm', ''); }
+      requestAnimationFrame((t) => requestAnimationFrame((u) => {
+        for (const n of now) n.removeAttribute('data-warm');
+        many = u - t < 20 ? Math.min(4, many + 1) : 1;
+        idle(warmOne);
+      }));
     }
 
     // 지금 폰에서 편집 중인 서식 편집기(contenteditable)의 루트
@@ -629,7 +719,7 @@
       for (const op of ops) try { apply(op); } catch (err) { console.warn('[parlor]', err); }
       for (const n of detached) forget(n);
       Pics.pump(); // 사라진 그림은 그만 받는다
-      if (ops.some((o) => o.op === 'kids' || o.op === 'snap')) refence();
+      if (ops.some((o) => o.op === 'kids' || o.op === 'snap')) { refence(); warm(); }
     }
 
     // ── 폰 → 서버 ──
@@ -844,25 +934,37 @@
       };
       document.addEventListener('pointerup', end, true);
       document.addEventListener('pointercancel', end, true);
+      pushed(document.defaultView);
       // 드래그 중에는 폰 화면이 스크롤되지 않게 막는다. 막을 수 있는 듣개가 걸린 자리는 브라우저가 스크롤을 시작하기 전에
       // 이 코드의 답을 기다리므로(화면이 바쁘면 그만큼 멈칫한다), 채팅에는 걸지 않는다
       fence();
       document.addEventListener('dragstart', (e) => e.preventDefault(), true);
 
       const timers = new WeakMap();
+      const early = new WeakMap(); // 요소 → 옛 말을 미리 불러 달라고 한 때와 그때의 높이
       document.addEventListener('scroll', (e) => {
         const t = e.target === document ? document.scrollingElement : e.target;
         const i = t && idOf.get(t);
-        if (!i || timers.has(t)) return;
+        if (!i || timers.has(t) || gliding.has(t)) return;
         timers.set(t, setTimeout(() => {
           timers.delete(t);
+          // 손으로 민 것(과 그 미끄러짐)만 보낸다. 화면이 새로 짜이며 저절로 밀린 것까지 보내면 서버를 엉뚱한 데로 옮긴다.
+          // 민 뒤에 무엇을 눌렀으면 미끄러짐도 멈췄고, 같은 상자가 다른 채팅이 되었을 수도 있다
+          const now = performance.now(), was = touched.get(t) || -1e4;
+          if (gliding.has(t) || !((hand > pressed && now - hand < 3000 && under && t.contains(under)) || (was > pressed && now - was < 300))) return;
           const l = lastScroll.get(t);
           if (l && Math.abs(l.x - t.scrollLeft) < 1.5 && Math.abs(l.y - t.scrollTop) < 1.5) return;
           lastScroll.set(t, { x: t.scrollLeft, y: t.scrollTop });
-          touched.set(t, performance.now());
-          const my = t.scrollHeight - t.clientHeight;
+          touched.set(t, now);
+          const my = t.scrollHeight - t.clientHeight, chat = chatty(t);
           rolled.set(t, ++rolls);
-          post('event', { f: key, type: 'scroll', i, q: rolls, x: t.scrollLeft, y: t.scrollTop, ...(hooks.scaled && my > 0 ? { ry: t.scrollTop / my } : {}) });
+          // 거의 맨 위면 옛 말을 미리 불러 달라고 한다. 원래는 맨 위에 닿아야 불러오는데, 오가는 시간만큼 기다리게 된다
+          let up;
+          if (chat && !hooks.paged && t.scrollTop < 0 && my + t.scrollTop < t.clientHeight * 2) {
+            const w = early.get(t);
+            if (!w || w.h !== t.scrollHeight || performance.now() - w.t > 1500) { up = 1; early.set(t, { h: t.scrollHeight, t: performance.now() }); }
+          }
+          post('event', { f: key, type: 'scroll', i, q: rolls, x: t.scrollLeft, y: t.scrollTop, my, up, ...(chat && mark(t)), ...(hooks.scaled && my > 0 ? { ry: t.scrollTop / my } : {}) });
         }, 60));
       }, true);
     }

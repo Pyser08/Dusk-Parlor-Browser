@@ -535,7 +535,7 @@ export async function startMirror(o) {
         await send('mouseReleased', { buttons: 0, clickCount: 1 });
       }
     } else if (ev.type === 'input' || ev.type === 'change' || ev.type === 'scroll') {
-      await evaluate(`__parlor.apply(${JSON.stringify({ type: ev.type, i, v: String(ev.v ?? ''), k: !!ev.k, x: +ev.x || 0, y: +ev.y || 0, q: +ev.q || 0, ry: Number.isFinite(ev.ry) ? ev.ry : undefined })})`, key);
+      await evaluate(`__parlor.apply(${JSON.stringify({ type: ev.type, i, v: String(ev.v ?? ''), k: !!ev.k, x: +ev.x || 0, y: +ev.y || 0, q: +ev.q || 0, my: +ev.my || 0, a: +ev.a || 0, f: +ev.f1 || 0, up: ev.up ? 1 : 0, ry: Number.isFinite(ev.ry) ? ev.ry : undefined })})`, key);
     }
   }
 
