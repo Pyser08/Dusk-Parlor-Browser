@@ -154,14 +154,16 @@
     else flushTimer = setTimeout(tick, due - now);
   };
   // 누른 뒤의 첫 변화는 모으지 않고 바로 보낸다. 기다리면 리스가 자리를 재고 Chrome이 화면을 칠하는 일(0.1초쯤)이 먼저 끼어든다.
+  // 있던 요소를 빼고 새로 넣는 중이면 다시 만드는 도중일 수 있으므로(위 설명) 그때는 원래대로 모은다.
   let quick = 0;
   let pressed = 0;
+  const redo = () => buf.some((r) => [...r.removedNodes].some((n) => n.nodeType === 1)) && buf.some((r) => r.addedNodes.length);
   for (const k of ['pointerdown', 'click', 'keydown']) window.addEventListener(k, () => { quick = 2; pressed = performance.now(); }, true);
   const mo = new MutationObserver((recs) => {
     lastRec = performance.now();
     if (!buf.length) firstRec = lastRec;
     for (const r of recs) buf.push(r);
-    if (quick && lastRec - pressed < 1000) { quick--; flush(); return; }
+    if (quick && lastRec - pressed < 1000 && !redo()) { quick--; flush(); return; }
     if (!flushTimer) flushTimer = setTimeout(tick, 10);
   });
   // 메시지가 내 말인지 캐릭터 말인지는 화면만 봐서는 알 수 없어서, 리스 데이터를 읽어 이름표를 달아 둔다(읽기만 함).
@@ -518,6 +520,7 @@
       window.dispatchEvent(new Event('focus'));
     },
     snap,
+    kept: () => byId.size, // 번호표 수(시험에서 쌓이지 않는지 본다)
     // 그리지 않으면 Chrome은 무엇이 플러그인 창(iframe)을 덮고 있는지 몰라서, 창 위에 뜬 확인 창을 눌러도
     // 뒤의 창에 누르기를 보낸다. 그렇게 겹친 자리를 누를 때만 잠깐 그린다.
     async reveal(x, y) {

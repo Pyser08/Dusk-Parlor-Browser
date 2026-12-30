@@ -1095,6 +1095,48 @@ test('메시지 상자를 통째로 버리고 몇 번에 나눠 다시 만들어
   await mirror.evaluate(`document.querySelector('#rm').remove()`);
 });
 
+test('토막마다 똑같이 다시 만든 상자는 폰의 목록을 건드리지 않음', async () => {
+  await mirror.evaluate(`(() => { const d = document.createElement('div'); d.id = 'same'; document.body.append(d); window.again = (t) => { const b = document.createElement('section'); b.innerHTML = '<p>' + t + '</p>'; d.replaceChildren(b); }; again('가'); })()`);
+  await waitFor(`document.querySelector('#same p')?.textContent === '가'`);
+  await evalOn(`window.sameN = 0; { const old = window.Parlor.hooks.after; window.Parlor.hooks.after = (ops) => { window.sameN += ops.filter((o) => o.op === 'kids').length; old?.(ops); }; window.sameOff = () => { window.Parlor.hooks.after = old; }; } 1`);
+  for (const t of ['가나', '가나다', '가나다라']) { await mirror.evaluate(`again('${t}')`); await waitFor(`document.querySelector('#same p').textContent === '${t}'`); }
+  assert.equal(await evalOn('window.sameOff(), window.sameN'), 0);
+  await mirror.evaluate(`document.querySelector('#same').remove()`);
+});
+
+test('같은 창을 여닫아도 번호표가 쌓이지 않고, 다시 열 때는 거의 보내지 않음', async () => {
+  await mirror.evaluate(`window.openBox = (n) => { const d = document.createElement('div'); d.id = 'box'; d.innerHTML = Array.from({ length: 400 }, (_, i) => '<div class="flex items-center gap-2 rounded-md p-2"><button type="button" aria-label="' + i + '"><svg viewBox="0 0 24 24"><path d="M' + (i * 7919 % 1009) + ' 3h2"/></svg></button><span>이름 ' + (i * 104729 % 9973) + '</span></div>').join(''); document.body.append(d); }`);
+  const cookie = await loginCookie();
+  const wire = async () => parseInt((await (await fetch(`http://127.0.0.1:${mirror.port}/__parlor/stats`, { headers: { cookie } })).json())['최근 1분 폰으로 보낸 양']);
+  const once = async () => { await mirror.evaluate('openBox()'); await waitFor(`document.querySelectorAll('#box span').length === 400`); await mirror.evaluate(`document.querySelector('#box').remove()`); await waitFor(`!document.querySelector('#box')`); };
+  await once();
+  const first = await mirror.evaluate('__parlor.kept()'), kb = await wire();
+  for (let q = 0; q < 4; q++) await once();
+  const later = await mirror.evaluate('__parlor.kept()');
+  assert.ok(later - first < 100, `번호표 ${first} → ${later}`);
+  assert.ok(await wire() - kb < 8, `네 번 다시 여는 데 ${await wire() - kb}KB`); // 압축 전으로는 네 번에 약 400KB
+});
+
+test('떼었다가 나중에 다시 붙인 요소도 폰에 보이고 눌림', async () => {
+  await mirror.evaluate(`(() => { const d = document.createElement('div'); d.id = 'off'; d.style.cssText = 'position:fixed;left:0;top:0;z-index:99;background:#fff'; d.innerHTML = '<button id="offb">0</button><i>끝</i>'; document.body.append(d); window.offd = d; let n = 0; d.firstChild.onclick = () => { d.firstChild.textContent = ++n; }; })()`);
+  await waitFor(`!!document.querySelector('#offb')`);
+  await mirror.evaluate('offd.remove()');
+  await waitFor(`!document.querySelector('#offb')`);
+  await mirror.evaluate('document.body.append(offd)');
+  await waitFor(`document.querySelector('#off')?.textContent === '0끝'`);
+  await tap('#offb');
+  await waitFor(`document.querySelector('#offb').textContent === '1'`);
+  await mirror.evaluate('offd.remove()');
+});
+
+test('폰이 만들 수 없는 이름의 요소가 섞여도 뒤의 단추가 제대로 눌림', async () => {
+  await mirror.evaluate(`(() => { const d = document.createElement('div'); d.id = 'odd'; d.style.cssText = 'position:fixed;left:0;top:0;z-index:99;background:#fff'; d.innerHTML = '<x"y><b>안</b><i>쪽</i></x"y><button id="oddb">0</button>'; document.body.append(d); d.querySelector('#oddb').onclick = (e) => { e.target.textContent = '눌림'; }; })()`);
+  await waitFor(`!!document.querySelector('#oddb')`);
+  await tap('#oddb');
+  await waitFor(`document.querySelector('#oddb').textContent === '눌림'`);
+  await mirror.evaluate(`document.querySelector('#odd').remove()`);
+});
+
 test('무작위로 바꾸고 옮기고 되돌려도 폰 화면이 서버와 똑같음', async () => {
   await mirror.evaluate(`(() => {
     const d = document.createElement('div'); d.id = 'fz'; document.body.append(d);
