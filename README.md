@@ -38,7 +38,7 @@ RisuAI, PocketRisu, RisuBard를 **내 서버에서 돌리고, 폰에는 화면�
 ## 시작하기
 
 ### 1. 서버에 설치
-리스 폴더(`server/node/server.cjs`가 있는 곳)에서 해요. **Node 22 이상**이 필요하고, Chrome은 없으면 알아서 받아요.
+리스 폴더(`server/node/server.cjs`가 있는 곳)에서 해요. 도커로 쓰고 있다면 아래 **도커**만 보면 돼요. **Node 22 이상**이 필요하고, Chrome은 없으면 알아서 받아요.
 
 **리눅스·맥**: 리스 폴더에서 아래 한 줄을 실행해요.
 ```sh
@@ -47,6 +47,14 @@ curl -fsSL https://raw.githubusercontent.com/Pyser08/Dusk-Parlor-Browser/mirror/
 
 **윈도우**: [받는 곳](https://github.com/Pyser08/Dusk-Parlor-Browser/releases)의 `install.bat`을 리스 폴더에 넣고 더블클릭해요. PocketRisu와 RisuBard로 확인했어요(집에서 쓰는 PC가 아니라 시험용 컴퓨터예요). RisuAI는 윈도우에서 아직 못 해 봤어요.
 
+**도커**: 리스의 `docker-compose.yml`이 있는 폴더에 [이 파일](https://raw.githubusercontent.com/Pyser08/Dusk-Parlor-Browser/mirror/docker/docker-compose.override.yml)을 넣고(RisuBard는 [이 파일](https://raw.githubusercontent.com/Pyser08/Dusk-Parlor-Browser/mirror/docker/risubard/docker-compose.override.yml)) 다시 켜요. 이름은 `docker-compose.override.yml` 그대로 두세요. 처음에는 몇 분 걸려요.
+```sh
+docker compose up -d --build
+docker compose exec parlor node src/pair-cli.mjs
+```
+둘째 줄은 QR과 코드를 보여 줘요. 떼어 내기, 포트 바꾸기, 터널은 [도커 설명](https://github.com/Pyser08/Dusk-Parlor-Browser/blob/mirror/docker/README.md)에 있어요.
+
+도커가 아니라면:
 - **pm2로 리스를 켜고 있었다면** 미러가 `dusk-parlor`라는 이름으로 따로 등록돼요. 설치가 끝나면 QR과 코드가 바로 나와요.
 - **pm2가 없으면** 리스 폴더에 `start_parlor` 파일이 생겨요. 앞으로는 이 파일로 켜면 QR과 코드가 나와요.
 - 리스 포트를 따로 바꿔 쓰고 있었다면 명령 끝의 `bash`를 `bash -s -- --port 번호`로 바꿔 주세요.
