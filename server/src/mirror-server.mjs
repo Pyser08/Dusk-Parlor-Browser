@@ -255,7 +255,7 @@ export async function startMirror(o) {
     sess.on((m) => {
       if (m.method === 'Runtime.bindingCalled' && m.params.name === '__parlorEmit') {
         if (m.params.payload.startsWith('{"stall":')) {
-          try { const { ms, at, by } = JSON.parse(m.params.payload).stall; stats.stalls.push({ at: new Date(at).toISOString().slice(11, 19), ms, by }); if (stats.stalls.length > 40) stats.stalls.shift(); } catch {}
+          try { const { ms, at, by, calls } = JSON.parse(m.params.payload).stall; stats.stalls.push({ at: new Date(at).toISOString().slice(11, 19), ms, by, ...(calls?.length ? { '플러그인이 부른 것': calls } : {}) }); if (stats.stalls.length > 40) stats.stalls.shift(); } catch {}
           return;
         }
         const ck = `${sess.id}:${m.params.executionContextId}`;

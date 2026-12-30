@@ -1416,6 +1416,14 @@ test('리스가 오래 멈추면 무엇 때문이었는지 상태에 적힘', as
   for (let i = 0; i < 30 && !(await get()).length; i++) await new Promise((r) => setTimeout(r, 100));
   const [last] = await get();
   assert.ok(last.ms >= 400 && /slowSave|FrameRequestCallback/.test(last.by[0]), JSON.stringify(last));
+  // 플러그인이 전체 데이터를 달라고 해서 멈춘 것이면 누가 무엇을 달라고 했는지도 적힌다
+  await mirror.evaluate(`new Promise((done) => {
+    const f = document.createElement('iframe'); f.srcdoc = '<script>//@name slow-plugin\\nparent.postMessage({ type: "CALL_ROOT", method: "getDatabase", args: [["characters"]] }, "*")<\/script>';
+    addEventListener('message', function on(e) { if (e.data?.type !== 'CALL_ROOT') return; removeEventListener('message', on); const t = performance.now() + 450; while (performance.now() < t); setTimeout(() => { f.remove(); done(); }, 300); });
+    document.body.append(f);
+  })`);
+  for (let i = 0; i < 30 && !(await get()).some((x) => x['플러그인이 부른 것']); i++) await new Promise((r) => setTimeout(r, 100));
+  assert.deepEqual((await get()).find((x) => x['플러그인이 부른 것'])?.['플러그인이 부른 것'], ['slow-plugin: getDatabase(characters)']);
 });
 
 test('PC에서 저장한 뒤 폰이 들어오면 리스를 새로 열어 최신을 보여 주고, 아니면 쓰던 화면 그대로 둠', async () => {

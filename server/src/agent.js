@@ -404,8 +404,19 @@
 
   // 리스가 0.3초 넘게 멈추면 무엇 때문이었는지 적어 둔다(/__parlor/stats). 대화 내용은 담지 않고 부른 것과 함수 이름만
   try {
+    // 플러그인이 리스에 무엇을 달라고 했는지(부른 이름과 칸 이름만). 멈춘 때와 겹치면 함께 적는다
+    const calls = [];
+    if (window === top) window.addEventListener('message', (e) => {
+      const d = e.data;
+      if (d?.type !== 'CALL_ROOT' && d?.type !== 'CALL_INSTANCE') return;
+      const a = d.args?.[0];
+      calls.push({ t: performance.now(), w: e.source, m: String(d.method).slice(0, 40) + (/database/i.test(d.method) ? `(${Array.isArray(a) ? a.slice(0, 12).map((k) => (typeof k === 'string' ? k.slice(0, 24) : '…')).join() : typeof a === 'string' ? a.slice(0, 24) : ''})` : '') });
+      if (calls.length > 30) calls.shift();
+    }, true);
+    const who = (w) => { for (const f of document.querySelectorAll('iframe')) if (f.contentWindow === w) return /@name\s+([^\\\r\n"<]{1,40})/.exec(f.srcdoc)?.[1].trim() || '이름 모름'; return '사라진 창'; };
     if (window === top) new PerformanceObserver((l) => {
       for (const e of l.getEntries()) if (e.duration >= 300) window.__parlorEmit(JSON.stringify({ stall: {
+        calls: [...new Set(calls.filter((c) => c.t > e.startTime - 50 && c.t < e.startTime + e.duration).map((c) => `${who(c.w)}: ${c.m}`))].slice(0, 6),
         ms: Math.round(e.duration), at: Math.round(performance.timeOrigin + e.startTime),
         by: [...e.scripts].sort((a, b) => b.duration - a.duration).slice(0, 3).map((s) => `${Math.round(s.duration)}ms ${String(s.invoker).slice(0, 60)} ${s.sourceFunctionName} ${String(s.sourceURL).split(/[?#]/)[0].split('/').pop().slice(0, 40)}:${s.sourceCharPosition}`),
       } }));
