@@ -38,7 +38,7 @@ PARLOR_TARGET=http://127.0.0.1:7777 PARLOR_PROFILE=.parlor-profile-risubard npm 
 | `server/connect.command`, `connect.bat` | 켜져 있는 미러에서 새 QR과 코드 보기 |
 | `android/` | 안드로이드 앱. `bash build.sh`로 만들고, `PARLOR_DEBUG=1`이면 개발자 도구로 들여다볼 수 있는 판 |
 | `server/test/mirror.test.mjs` | 전체 시험. 마지막 시험이 무작위로 바꿔 폰과 서버 화면을 비교함 |
-| `server/src/images.mjs` | 폰으로 가는 그림 줄이기 |
+| `server/src/images.mjs` | 폰으로 가는 그림 줄이기(움직이는 그림도). 받는 순서와 크기 정하기는 `client/mirror.js`의 `Pics` |
 | `HandOff/mockups/app.js`, `skin.js` | 새 화면 견본과 견본용 스킨 엔진(실제 앱과 다름) |
 | `server/bench/chat.mjs` | 성능 재기 `npm run bench` (리눅스 전용) |
 
@@ -54,9 +54,8 @@ PARLOR_TARGET=http://127.0.0.1:7777 PARLOR_PROFILE=.parlor-profile-risubard npm 
 - `mirror`에 합치기 전에는 설치 파일이 이 브랜치를 받지 않아요(아래 '알아 둘 것').
 
 할 수 있을 때 바로:
-- [ ] 사용자 서버(우분투 ARM, 2코어)에서 느린 원인 찾기. 이 브랜치로 올린 뒤 여러 번 누르고 바로 `/__parlor/stats`를 열기
-  - '기다림'이 길면 앞선 입력에 밀린 것, '처리'가 길면 서버의 리스가 멈칫한 것
-  - 예전 기록은 누를 때 약 15초, 서버 부하 0.29라서 그리기만으로는 설명이 안 돼요. 이번에 고친 '다른 탭에 밀려 화면이 멈추는 문제'가 원인이었을 수도 있어요(확인 안 함).
+- [ ] 사용자 서버에서 누른 것이 늦던 문제는 12-30에 고쳐서 올렸어요(까닭과 잰 값은 STATE.md). **사용자가 진짜 폰으로 다시 써 보고 나아졌는지 듣기.** 또 늦으면 바로 `/__parlor/stats`를 보고, '기다림'·'처리'가 짧으면 서버가 아니라 연결 쪽이에요.
+- [ ] 처음 한 번 받는 글꼴 1.2MB 줄이기(앱에 넣어 두기 등). 두 번째부터는 받지 않아요.
 - [ ] 답변 도중 서버 Chrome이 죽어도 보낸 말은 잃지 않게 하기(지금은 그 턴이 통째로 사라짐, STATE.md)
 - [ ] 실제 기기 확인: 아이폰, 안드로이드, 윈도우(서버·디스플레이). 진짜 AI 모델로 메시지 보내기
 - [ ] 폰의 CPU·메모리를 직접 열기와 비교(데이터 양과 여는 시간은 쟀음, STATE.md)
@@ -64,7 +63,7 @@ PARLOR_TARGET=http://127.0.0.1:7777 PARLOR_PROFILE=.parlor-profile-risubard npm 
 끝난 것(2026-12-29): 새 화면(RisuAI·PocketRisu), QR·코드 연결, 안드로이드 앱, 폴더째 넣고 설치, 세 리스 호환표, 직접 열기와 데이터·시간 비교, 압축, 그림 줄이기.
 
 ## 알아 둘 것
-- 시험은 73건이고 맥에서 모두 통과해요. '파일 내보내기' 1건은 작업했던 리눅스 환경에서 파일 이름이 `download`로 나와 실패했어요(맥에서는 통과).
+- 시험은 83건(미러 71, 중계 8, 출구 4)이고 맥에서 모두 통과해요. '파일 내보내기' 1건은 작업했던 리눅스 환경에서 파일 이름이 `download`로 나와 실패했어요(맥에서는 통과).
 - 최신 PocketRisu·RisuAI 서버는 Node 22.6.0에서 뜨지 않았어요. 22.23.3에서는 떴어요.
 - Chrome은 스스로 찾아요. 다른 것을 쓰려면 `CHROME_BIN`을 정해요.
 - 앱 서명 열쇠는 저장소 밖 `~/.dusk-parlor/`(android.keystore, .pass)에 있어요. **잃어버리면 이미 깐 앱 위에 새 판을 덮어 깔 수 없으니** 따로 보관해야 해요. 저장소에 넣거나 내용을 보여 주지 않아요.

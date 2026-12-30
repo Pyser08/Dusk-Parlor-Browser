@@ -344,13 +344,25 @@
       live.add(l);
       l.im.src = src;
     }
+    // 모양 파일이 아직 안 왔으면 자리의 크기를 잘못 잰다. 올 때까지(길어도 4초) 기다린다
+    const waited = new WeakMap();
+    let later = 0;
+    function dressed(doc) {
+      const now = Date.now(), t = waited.get(doc) || now;
+      const bare = [...doc.querySelectorAll('link[rel~="stylesheet" i][href]')].some((l) => !l.sheet && !l.disabled && (!l.media || matchMedia(l.media).matches));
+      if (!bare) { waited.delete(doc); return true; }
+      waited.set(doc, t);
+      if (now - t > 4000) return true;
+      clearTimeout(later); later = setTimeout(pump, 60);
+      return false;
+    }
     function pump() {
       for (const l of live) if (!l.j.el.isConnected || !valid(l.j)) { end(l); l.im.src = ''; }
       const at = new Set([...live].map((l) => l.j));
       for (const j of want) {
         if (live.size >= HARD || [...live].filter((l) => !l.slow).length >= CALM) break;
         if (!j.el.isConnected || !valid(j) || j.done) { want.delete(j); continue; }
-        if (!at.has(j)) start(j);
+        if (!at.has(j) && dressed(j.el.ownerDocument)) start(j);
       }
     }
     function hang(el, v, urls, back) {
