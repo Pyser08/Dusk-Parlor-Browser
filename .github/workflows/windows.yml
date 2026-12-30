@@ -1,0 +1,83 @@
+# 윈도우에서 설치하고 켜 보기. 이용자가 하는 그대로 리스 폴더에 install.bat을 넣고 실행한다.
+name: 윈도우 확인
+
+on:
+  push:
+    branches: [mirror-nopaint]
+    paths: ["server/**", ".github/workflows/windows.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: 설치 (${{ matrix.name }})
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: PocketRisu, repo: PocketRisu/PocketRisu, file: "PocketRisu-*-win-x64.zip", root: 'C:\리스 시험\PocketRisu' }
+          - { name: RisuBard, repo: rpaddict/RisuBard, file: "RisuBard-*-win-x64.zip", root: 'C:\risu\RisuBard' }
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DUSK_PARLOR_REF: ${{ github.ref_name }}
+      ROOT: ${{ matrix.root }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: 리스 받기
+        run: |
+          gh release download -R ${{ matrix.repo }} -p "${{ matrix.file }}" -O risu.zip
+          New-Item -ItemType Directory -Force C:\unz | Out-Null
+          tar.exe -xf risu.zip -C C:\unz
+          $s = Get-ChildItem C:\unz -Recurse -Depth 4 -Filter server.cjs | Where-Object { $_.FullName -like '*\server\node\server.cjs' } | Select-Object -First 1
+          $src = $s.Directory.Parent.Parent.FullName
+          New-Item -ItemType Directory -Force (Split-Path $env:ROOT) | Out-Null
+          Move-Item -LiteralPath $src -Destination $env:ROOT
+          Get-ChildItem -LiteralPath $env:ROOT | Select-Object Name | Format-Table -HideTableHeaders
+      - name: install.bat 실행
+        run: |
+          Copy-Item server\install.bat -Destination $env:ROOT
+          Set-Location -LiteralPath $env:ROOT
+          cmd /c "install.bat < nul"
+          Write-Host "끝난 코드 $LASTEXITCODE"
+          Get-Content Dusk-Parlor\parlor.json
+          if (!(Test-Path start_parlor.bat)) { throw 'start_parlor.bat이 없어요' }
+      - name: 켜고 폰 연결해 보기
+        run: |
+          $p = Start-Process cmd -ArgumentList '/c','start_parlor.bat < nul > C:\run.log 2>&1' -WorkingDirectory $env:ROOT -PassThru -WindowStyle Hidden
+          node server\test\install-check.mjs "$env:ROOT" C:\shot.png
+          $ok = $LASTEXITCODE
+          Write-Host '--- 켠 기록'
+          Get-Content C:\run.log -Encoding utf8 -Tail 60
+          exit $ok
+      - name: 한 번 더 설치(새 판으로 바꾸기)
+        run: |
+          taskkill /F /IM node.exe /T; taskkill /F /IM chrome.exe /T; Start-Sleep 2
+          Set-Location -LiteralPath $env:ROOT
+          cmd /c "install.bat < nul"
+          if (!(Test-Path Dusk-Parlor\data\profile)) { throw '연결 기록이 사라졌어요' }
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "windows-${{ matrix.name }}", path: "C:\\shot.png\nC:\\run.log", if-no-files-found: ignore }
+
+  test:
+    name: 자동 시험 (${{ matrix.file }})
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix: { file: [mirror, far, exits] }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - working-directory: server
+        run: node --test test/${{ matrix.file }}.test.mjs
