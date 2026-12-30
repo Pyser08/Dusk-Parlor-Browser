@@ -34,8 +34,7 @@ jobs:
       - name: 리스 받기
         run: |
           gh release download -R ${{ matrix.repo }} -p "${{ matrix.file }}" -O risu.zip
-          New-Item -ItemType Directory -Force C:\unz | Out-Null
-          tar.exe -xf risu.zip -C C:\unz
+          7z x risu.zip -oC:\unz -y | Select-Object -Last 3
           $s = Get-ChildItem C:\unz -Recurse -Depth 4 -Filter server.cjs | Where-Object { $_.FullName -like '*\server\node\server.cjs' } | Select-Object -First 1
           $src = $s.Directory.Parent.Parent.FullName
           New-Item -ItemType Directory -Force (Split-Path $env:ROOT) | Out-Null
