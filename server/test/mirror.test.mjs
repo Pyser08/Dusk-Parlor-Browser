@@ -1400,7 +1400,8 @@ test('부드러운 스크롤은 목적지만 받아 폰이 스스로 움직이�
   await zz(500);
   assert.ok(Math.abs(await evalOn(top(10))) <= 2, '폰 ' + await evalOn(top(10)));
   assert.ok(Math.abs(await mirror.evaluate(top(10))) <= 2, '서버 ' + await mirror.evaluate(top(10)));
-  assert.ok(await evalOn('STEP') > 12, '걸음 ' + await evalOn('STEP'));
+  // 컴퓨터에서 애니메이션을 꺼 두었으면(윈도우 서버는 처음부터 꺼져 있다) 한 번에 옮기는 것이 맞다
+  if (!await evalOn(`matchMedia('(prefers-reduced-motion: reduce)').matches`)) assert.ok(await evalOn('STEP') > 12, '걸음 ' + await evalOn('STEP'));
   // 폰에서 5번 말 한가운데로 밀면 서버도 5번 말 한가운데로 간다
   await evalOn(`(() => { const c = document.querySelector('#talk'), m = document.querySelector('[data-chat-index="5"]'); c.dispatchEvent(new WheelEvent('wheel', { bubbles: true })); c.scrollTo({ top: c.scrollTop + m.getBoundingClientRect().top - c.getBoundingClientRect().top + 130, behavior: 'instant' }); return 1; })()`);
   await zz(500);

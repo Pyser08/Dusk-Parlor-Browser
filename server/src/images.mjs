@@ -207,6 +207,7 @@ export function createShrinker({ cdp, dir }) {
   async function openTab() {
     const s = await openDoor();
     const t = await openPage(cdp, 'about:blank');
+    await t.send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {}); // 리스 화면이 앞에 와도 이 탭이 느려지지 않게
     await t.send('Page.navigate', { url: `http://127.0.0.1:${s.address().port}/${secret}/` });
     await t.send('Runtime.evaluate', { expression: `window.still = ${still}; window.moving = ${moving}; 1` });
     return t;

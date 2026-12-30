@@ -1046,7 +1046,8 @@ export async function startMirror(o) {
         // 화면 전체 크기로 정한다. 보이는 높이로 하면 자판이 올라올 때마다 값이 바뀌어 그림을 다시 만들게 된다.
         const [a, b] = [Number(v.sw) || width, Number(v.sh) || height].map((x) => Math.min(Math.max(x, 200), 4000));
         phoneBox = { w: Math.round(Math.min(a, b) * d), h: Math.round(Math.max(a, b) * d) };
-        await enqueue(() => page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true }));
+        // 윈도우의 Chrome은 다른 탭(그림 줄이는 탭)이 앞에 있을 때 크기를 다시 정하면 이 화면의 프레임이 멈춘다 → 앞으로 부르면 다시 돈다
+        await enqueue(async () => { await page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true }); await page.send('Page.bringToFront').catch(() => {}); });
         res.writeHead(204).end();
       } else if (p === '/__parlor/stats') {
         const byKind = {};
