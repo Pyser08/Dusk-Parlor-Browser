@@ -929,7 +929,9 @@
     if (gone) return;
     // 금방 다시 이어지면 알리지 않는다
     tell ||= setTimeout(() => UI.offline(true), 900);
-    clearTimeout(wait); wait = setTimeout(connect, ms);
+    clearTimeout(wait);
+    // 막 깨어난 화면에서는 0초 예약도 1초 가까이 밀린다. 바로 이을 것은 예약하지 않는다
+    if (ms) wait = setTimeout(connect, ms); else connect();
   };
   const back = () => { clearTimeout(tell); tell = 0; fails = 0; UI.offline(false); };
   const connect = () => {
