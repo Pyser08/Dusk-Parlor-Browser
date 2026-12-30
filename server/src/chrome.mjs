@@ -24,7 +24,7 @@ export async function launchChrome({ bin, userDataDir, extraArgs = [] } = {}) {
     '--disable-background-networking',
     '--disable-component-update',
     '--simulate-outdated-no-au=Tue, 31 Dec 2099 23:59:59 GMT',
-    ...(process.getuid?.() === 0 ? ['--no-sandbox'] : []),
+    ...(process.getuid?.() === 0 || process.env.PARLOR_SANDBOX === '0' ? ['--no-sandbox'] : []),
     ...extraArgs,
     'about:blank',
   ];

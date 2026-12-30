@@ -329,5 +329,11 @@ RisuAI 호환 **혼합형 iOS/iPadOS 앱**. 화면 뼈대는 네이티브(Swift)
 - 고친 뒤: 미러 92, 중계 8, 출구 4 모두 통과(윈도우와 맥).
 
 ### 도커와 Termux (2026-12-30, 맥의 도커 ARM64)
-- **도커: 됨.** PocketRisu 공식 이미지 옆에 미러 컨테이너(`node:24-slim` + apt chromium + `server/`)를 붙여 코드 연결, 다시 열기, PC 주소까지 확인했어요(`docker run`과 compose 둘 다). 요령: `network_mode: "service:risuai"`로 네트워크를 함께 써야 리스가 `127.0.0.1`로 열려요. 리스 쪽 `ports`를 `6001:7300`으로 바꾸면 쓰던 주소 그대로예요. `shm_size: 1gb`, 연결 정보가 남게 `/data`를 볼륨으로. 컨테이너는 PC의 와이파이 주소를 모르니 `PARLOR_WEB=http://<PC 주소>:6001`을 줘야 QR에 들어가요. `install.sh`는 리스 폴더가 있어야 해서 도커에서는 못 써요. 안 본 것: x86 컴퓨터, RisuAI·RisuBard 이미지, 앱으로 QR 연결.
+- **도커: 됨, 파일로 내놓음.** `docker/docker-compose.override.yml`(RisuAI·PocketRisu), `docker/risubard/…`(RisuBard) 하나를 리스의 compose 파일 옆에 두면 합쳐져요. 이미지는 `server/Dockerfile`을 `mirror` 브랜치에서 바로 만들어요(`PARLOR_SRC`로 다른 곳을 쓸 수 있음, 시험용).
+  - 구조: `parlor` 컨테이너가 원래 포트를 받고(`ports: !reset []`로 리스 쪽은 비움), `server/docker/start.mjs`가 `127.0.0.1:7778`을 `risuai:<포트>`로 이어요. Chrome은 127.0.0.1로 열어야 암호화 기능을 써요. 네트워크를 함께 쓰는 방식(`network_mode: service:`)은 리스 컨테이너만 다시 켜지면 미러가 옛 네트워크에 남을 수 있어 안 썼어요.
+  - 컨테이너 안의 주소는 QR에 안 넣어요(`PARLOR_LAN=0`). 대신 `47777/udp`를 열어 앱이 같은 와이파이에서 찾아요. 맥의 도커에서 와이파이로 외쳐서 답이 오는 것과, 가상 폰의 0.1.0 앱이 코드만으로 찾아 연결하는 것을 봤어요.
+  - 갑자기 꺼지면 Chrome 잠금 파일(`Singleton*`)이 남으므로 켤 때 지워요. 관리자가 아닌 사용자(`node`)로 돌고, 도커가 Chrome 샌드박스를 막아 `PARLOR_SANDBOX=0`이에요.
+  - Compose 2.20부터 돼요. 2.18은 `!reset`을 무시해서 포트가 겹쳐요.
+  - RisuAI 공식 이미지는 `VITE_RISU_LEGAL_CONFIGURED: "TRUE"`를 쓰는 사람이 직접 적어야 화면이 열려요(소스에 저절로 켜지 말라고 되어 있음). 우리 파일에 넣지 말고 설명만 해요. RisuAI 2026.12.244는 비밀번호가 없으면 기록에 나오는 `#setup=` 주소로 정해야 하고, `http://집 주소`로는 PC에서도 안 열려요(localhost나 https만).
+  - 자동 확인: `.github/workflows/docker.yml`(리눅스 인텔·AMD, 세 리스). 안 본 것: 윈도우의 도커, NAS, 포드맨.
 - **Termux: Termux 이미지(`termux/termux-docker`)에서는 됨, 진짜 안드로이드에서는 안 해 봄.** `pkg install nodejs-lts x11-repo` 다음 `pkg install chromium` 하고 `install.sh`를 그대로 돌리면 설치, `start_parlor.sh`로 켜기, 코드 연결까지 돼요(`process.platform`은 `android`, Chromium 159). 리스는 옆 컨테이너로 이어 준 흉내였어요. Chromium 프로세스가 14개라서, 안드로이드 12부터 있는 뒤쪽 프로세스 개수 제한(32개)이나 메모리 부족으로 꺼질 수 있어요(미확인). 같은 폰에서 리스와 앱을 함께 쓰면 폰이 Chromium까지 떠안아 오히려 무거워요. 남는 폰을 서버로 쓸 때만 뜻이 있어요.

@@ -71,6 +71,7 @@ export function identity(file) {
 
 // 이 컴퓨터의 주소들. 집 안 공유기 주소를 먼저 쓴다
 export function lanAddresses() {
+  if (process.env.PARLOR_LAN === '0') return []; // 컨테이너 안의 주소는 밖에서 닿을 수 없다
   const rank = (a) => (a.startsWith('192.168.') ? 0 : a.startsWith('10.') ? 1 : /^172\.(1[6-9]|2\d|3[01])\./.test(a) ? 2 : a.startsWith('169.254.') ? 9 : 3);
   const out = [];
   for (const [name, list] of Object.entries(os.networkInterfaces())) for (const a of list || []) if (a.family === 'IPv4' && !a.internal) out.push({ a: a.address, r: rank(a.address) + (/^(docker|br-|veth|vmnet|vEthernet|virbr|utun|bridge)/i.test(name) ? 5 : 0) });

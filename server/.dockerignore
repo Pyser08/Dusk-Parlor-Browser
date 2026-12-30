@@ -1,0 +1,9 @@
+.parlor-profile*
+data
+chrome
+parlor.json
+node_modules
+bench
+test
+*.bat
+*.command

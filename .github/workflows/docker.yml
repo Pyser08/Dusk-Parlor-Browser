@@ -1,0 +1,66 @@
+# 도커로 쓰는 리스에 붙여 보기. 이용자가 하는 그대로 리스를 먼저 켜 두고, 파일 하나를 옆에 넣어 다시 켠다.
+name: 도커 확인
+
+on:
+  push:
+    branches: [mirror-nopaint]
+    paths: ["server/**", "docker/**", ".github/workflows/docker.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  attach:
+    name: 붙이기 (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: RisuAI, repo: kwaroran/Risuai, port: 6001, file: docker-compose.override.yml }
+          - { name: PocketRisu, repo: PocketRisu/PocketRisu, port: 6001, file: docker-compose.override.yml }
+          - { name: RisuBard, repo: rpaddict/RisuBard, port: 7777, file: risubard/docker-compose.override.yml }
+    env:
+      PARLOR_SRC: ${{ github.workspace }}/server
+      CHECK: ${{ github.workspace }}/server/test/install-check.mjs
+    defaults:
+      run:
+        working-directory: /tmp/risu
+    steps:
+      - run: mkdir -p /tmp/risu
+        working-directory: /tmp
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: 리스만 켜서 쓰던 자료 남기기
+        run: |
+          curl -fsSLO https://raw.githubusercontent.com/${{ matrix.repo }}/main/docker-compose.yml
+          docker compose up -d
+          curl -sf -o /dev/null --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:${{ matrix.port }}/
+          docker compose exec -T risuai sh -c 'echo 자료 > /app/save/mark.txt'
+      - name: 파일 하나를 옆에 넣고 다시 켜기
+        run: |
+          cp "$GITHUB_WORKSPACE/docker/${{ matrix.file }}" .
+          docker compose up -d --build
+          node "$CHECK" docker:${{ matrix.port }} /tmp/shot.png
+          docker compose exec -T risuai cat /app/save/mark.txt
+      - name: 둘 다 갑자기 꺼졌다 켜지기, 새 컨테이너로 바꾸기
+        run: |
+          docker compose kill
+          docker compose start parlor risuai
+          node "$CHECK" docker:${{ matrix.port }}
+          docker compose up -d --force-recreate
+          node "$CHECK" docker:${{ matrix.port }}
+      - name: 떼어 내면 원래대로
+        run: |
+          rm docker-compose.override.yml
+          docker compose up -d --remove-orphans
+          curl -sf -o /dev/null --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:${{ matrix.port }}/
+          docker compose exec -T risuai cat /app/save/mark.txt
+          test "$(docker compose ps -q | wc -l)" = 1
+      - if: failure()
+        run: docker compose ps -a; docker compose logs --tail 60
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "docker-${{ matrix.name }}", path: /tmp/shot.png, if-no-files-found: ignore }

@@ -15,6 +15,8 @@
 | 맥 | `install.command`를 리스 폴더에 넣고 더블클릭(처음 한 번은 우클릭 → 열기) |
 | 리눅스 | 리스 폴더에서 `curl -fsSL https://raw.githubusercontent.com/Pyser08/Dusk-Parlor-Browser/mirror/server/install.sh \| bash` |
 
+도커로 쓰는 리스는 [docker/README.md](../docker/README.md)를 보세요(파일 하나를 옆에 두면 돼요).
+
 - 리스 폴더 안 `Dusk-Parlor/`에 설치돼요. 다시 실행하면 최신으로 바뀌어요(`data/`·`parlor.json`은 그대로).
 - Node는 리스의 `bin/node`(휴대용 배포본)를 먼저 쓰고, 없으면 시스템 Node 22 이상을 써요. git은 필요 없어요.
 - Chrome: 설치된 Chrome(윈도우는 Edge도)을 쓰고, 없으면 Google의 Chrome for Testing 헤드리스 판을 `Dusk-Parlor/chrome/`에 받아요(관리자 권한 불필요).
@@ -56,6 +58,8 @@ PARLOR_TARGET=http://127.0.0.1:6001 npm start
 | CHROME_BIN | 스스로 찾음 | Chrome 실행 파일 |
 | PARLOR_CODE_TTL | 300 | 연결 코드가 살아 있는 시간(초) |
 | PARLOR_WEB | 저절로 알아냄 | 바깥 주소를 직접 정할 때(예: `https://risu.example.com`, 여러 개는 쉼표) |
+| PARLOR_LAN | 없음 | `0`이면 이 컴퓨터의 집 안 주소를 QR에 넣지 않음(도커에서 씀) |
+| PARLOR_SANDBOX | 없음 | `0`이면 Chrome을 샌드박스 없이 띄움(도커에서 씀) |
 | PARLOR_RELAY | relay.txt | 집 밖 연결에 쓸 중계 주소. `0`이면 끔 |
 | PARLOR_PAINT | 없음 | 설정 시 서버 Chrome도 화면을 그림(기본은 부하를 줄이려고 안 그림, 화면 캡처로 문제 찾을 때 사용) |
 | PARLOR_IMAGES | 없음 | `original`이면 그림을 줄이지 않고 원본 그대로 보냄 |

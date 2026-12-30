@@ -1,0 +1,28 @@
+# 도커로 쓰는 리스에 Dusk Parlor를 붙이는 파일 (RisuBard)
+# 리스의 docker-compose.yml이 있는 폴더에 넣고 docker compose up -d --build 하면 저절로 합쳐져요. 리스의 파일은 고치지 않아요.
+# 쓰던 주소(7777 포트)는 그대로예요. Dusk Parlor가 앞에서 받고, PC에서 연 것은 리스로 넘겨요.
+services:
+  risuai:
+    ports: !reset []
+
+  parlor:
+    build: "${PARLOR_SRC:-https://github.com/Pyser08/Dusk-Parlor-Browser.git#mirror:server}"
+    restart: always
+    init: true
+    hostname: docker
+    shm_size: 1gb
+    depends_on:
+      - risuai
+    ports:
+      - "7777:7777"
+      # 앱이 같은 와이파이에서 서버를 찾는 길. 47777 포트가 이미 쓰이고 있다고 나오면 이 줄만 지워 주세요.
+      - "47777:47777/udp"
+    environment:
+      RISU: risuai:7777
+      # 바깥 주소를 직접 정할 때만 써요. 예) https://risu.example.com
+      PARLOR_WEB: "${PARLOR_WEB:-}"
+    volumes:
+      - parlor-data:/data
+
+volumes:
+  parlor-data:
