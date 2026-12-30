@@ -389,6 +389,17 @@ export async function startMirror(o) {
     outside = 0;
     await page.send('Page.reload').catch(() => {});
   }
+  // 리스를 새로 열면 데이터를 읽느라 10초쯤, 그 뒤 2분쯤은 저장할 때마다 멈칫한다(데이터가 큰 RisuBard). 폰을 켠 순간에 그것을
+  // 겪지 않도록, PC 화면이 닫히고 3분이 지나면 미리 새로 열어 둔다. PC 화면이 아직 열려 있으면 하지 않는다: 새로 연 화면이
+  // 쓰기 잠금을 가져가 PC에서 쓰던 것이 멈춘다. 열려 있는지는 RisuBard가 늘 이어 두는 연결로 안다(없는 리스는 예전대로).
+  const DESK = /^\/api\/live-files\/events/;
+  const deskWait = o.deskWait ?? 180000;
+  let desks = 0, deskLeft = 0; // 열려 있는 PC 화면 수, 마지막 PC 화면이 닫힌 때
+  const deskTimer = setInterval(() => {
+    if (!outside || clients.size || desks || !deskLeft || Date.now() - Math.max(deskLeft, outside) < deskWait) return;
+    enqueue(() => (clients.size || desks ? null : freshen()));
+  }, Math.min(30000, deskWait));
+  deskTimer.unref();
 
   // 폰이 붙으면 최상위 → 각 프레임 순서로 전체 화면을 다시 보낸다.
   async function snapAll() {
@@ -694,6 +705,7 @@ export async function startMirror(o) {
         // 리스가 로그인을 확인하고 답한 요청이면, 이 사람이 들어온 주소는 진짜 우리 바깥 주소다
         if (r.statusCode < 300 && WRITES.test(req.url) && (req.method !== 'GET' || req.url.startsWith('/api/remove'))) outside = Date.now();
         if (r.statusCode === 200 && req.headers['risu-auth'] && /^\/api\/(read|list|write|patch)\b/.test(req.url)) exits.learn(req);
+        if (r.statusCode === 200 && DESK.test(req.url)) { desks++; res.on('close', () => { desks--; deskLeft = Date.now(); }); }
         if (r.statusCode === 404 && viaPage) {
           const b = await blobLimited(req.url).catch(() => null);
           if (b) { r.resume(); sendBlob(b); done(); return; }
@@ -727,6 +739,8 @@ export async function startMirror(o) {
         r.on('end', done);
         r.on('error', done);
       });
+      // 받던 사람이 나가면 리스 쪽 연결도 끊는다. 안 그러면 연결이 쌓이고, PC에서 멈춘 답변도 계속 받는다
+      if (!small) res.on('close', () => { if (!res.writableFinished) up.destroy(); });
       up.on('error', (e) => { if (!res.headersSent) res.writeHead(502).end(String(e.message)); else res.end(); done(); });
       req.pipe(up);
     });
@@ -1023,6 +1037,7 @@ export async function startMirror(o) {
     evaluate: (expr) => evaluate(expr),
     async close() {
       for (const res of clients) res.end();
+      clearInterval(deskTimer);
       stopFinders();
       far?.close();
       shrinker?.close();

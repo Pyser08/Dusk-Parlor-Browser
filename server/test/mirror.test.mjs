@@ -191,6 +191,7 @@ PICS['/moving.png'] = makeApng(400, 600);
 PICS['/cut.png'] = PICS['/huge.png'].subarray(0, PICS['/huge.png'].length * 0.7 | 0); // 끝이 잘린 그림
 const BIG_CSS = '.a{color:red}\n'.repeat(2000);
 let fixture, relay, mirror, phone, phoneCdp, tab;
+const desk = { open: 0, closed: 0 };
 
 const evalOn = async (expr) => {
   const r = await tab.send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true });
@@ -243,6 +244,12 @@ before(async () => {
       return;
     }
     if (req.url === '/api/read') { res.writeHead(req.headers['risu-auth'] === 'good' ? 200 : 400).end(); return; } // 리스처럼 로그인 표가 맞아야 준다
+    if (req.url === '/api/live-files/events') { // 리스바드의 PC 화면이 열려 있는 동안 이어 두는 연결
+      desk.open++;
+      res.writeHead(200, { 'content-type': 'text/event-stream' }).write('data: 1\n\n');
+      res.on('close', () => { desk.closed++; });
+      return;
+    }
     if (req.url === '/echo') {
       // 리수로 그대로 넘어왔는지 확인용: 방법·본문·쿠키를 돌려줌
       let b = '';
@@ -289,7 +296,7 @@ before(async () => {
   });
   await new Promise((r) => fixture.listen(0, '127.0.0.1', r));
   relay = await startRelay({ port: 0, host: '127.0.0.1' });
-  mirror = await startMirror({ target: `http://127.0.0.1:${fixture.address().port}/`, port: 0, host: '127.0.0.1', find: false, relay: `ws://127.0.0.1:${relay.port}`, dusk: { url: `http://127.0.0.1:${fixture.address().port}/dusk.js` } });
+  mirror = await startMirror({ target: `http://127.0.0.1:${fixture.address().port}/`, port: 0, host: '127.0.0.1', find: false, deskWait: 600, relay: `ws://127.0.0.1:${relay.port}`, dusk: { url: `http://127.0.0.1:${fixture.address().port}/dusk.js` } });
   phone = await launchChrome();
   phoneCdp = await CDP.connect(phone.wsUrl);
   tab = await openPage(phoneCdp);
@@ -1326,4 +1333,26 @@ test('PC에서 저장한 뒤 폰이 들어오면 리스를 새로 열어 최신�
   await tap('#b'); await count(1); await save(); await new Promise((r) => setTimeout(r, 50));
   await tap('#b'); await count(2); await open(); await new Promise((r) => setTimeout(r, 800));
   assert.equal(await now(), 2);
+});
+
+test('PC 화면이 닫히면 리스 쪽 연결도 끊고, 폰이 들어오기 전에 미리 새로 열어 둠', async () => {
+  const count = () => mirror.evaluate(`Number(document.querySelector('#b')?.textContent.slice(6))`).catch(() => NaN);
+  const until = async (f, ms) => { const end = Date.now() + ms; while (Date.now() < end) { if (await f()) return true; await new Promise((r) => setTimeout(r, 50)); } return false; };
+  // 폰은 나가 있다. 빈 페이지로 보내기만 하면 Chrome이 앞 페이지를 잠깐 살려 두므로, 다른 폰으로 연결을 가져온 뒤 끊는다
+  const last = new AbortController();
+  const st = await fetch(`http://127.0.0.1:${mirror.port}/__parlor/stream?v=2`, { headers: { cookie: await loginCookie() }, signal: last.signal });
+  await st.body.getReader().read(); last.abort();
+  await new Promise((r) => setTimeout(r, 300));
+  await mirror.evaluate(`document.querySelector('#b').click()`);
+  const n = await count(); assert.ok(n > 0);
+  const pc = new AbortController();
+  const live = await fetch(`http://127.0.0.1:${mirror.port}/api/live-files/events`, { signal: pc.signal });
+  await live.body.getReader().read();
+  await fetch(`http://127.0.0.1:${mirror.port}/api/write`, { method: 'POST', body: 'x' }).then((r) => r.arrayBuffer());
+  // PC 화면이 열려 있는 동안은 그대로 둔다
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.equal(await count(), n);
+  pc.abort();
+  assert.ok(await until(() => desk.closed === desk.open, 2000), '리스 쪽 연결이 남음');
+  assert.ok(await until(async () => await count() === 0, 6000), '미리 새로 열지 않음');
 });
