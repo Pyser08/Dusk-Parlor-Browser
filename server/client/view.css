@@ -110,7 +110,9 @@ html[data-talk=msgr] mark[risu-mark^=quote]{color:var(--fg)!important}
 /* ── 설정 ── */
 [part=settings]{position:relative;background:var(--bg)!important;padding:0!important}[part=settings]::before{height:280px;opacity:.42}
 [part=settings]>*{position:relative;background:none!important}
-[part=list]{background:none!important;padding:calc(72px + var(--sat)) 16px calc(32px + var(--sab))!important;gap:0!important;width:100%}
+[part=list]{background:none!important;padding:calc(72px + var(--sat)) 16px calc(32px + var(--sab))!important;gap:0!important}
+/* 넓은 화면에서는 목록과 내용이 나란히 있다 */
+[part=settings]:not(:has([part=page])) [part=list]{width:100%}[part=settings]:has([part=page]) [part=list]{flex:0 0 300px;width:300px}
 [part=list]::before{content:var(--t-set,'설정');position:absolute;left:16px;top:calc(12px + var(--sat));font:700 24px/48px var(--ui);color:var(--fg)}
 [part=list]>button,[part=list] nav button{min-height:48px;padding:0 14px!important;margin:0 -2px!important;gap:14px!important;border-radius:20px!important;color:var(--fg)!important;font-size:17px!important;background:none;display:flex!important;align-items:center;text-align:left}
 [part=list] button svg{color:var(--key);width:20px;height:20px;flex:none}[part=list] button.bg-selected,[part=list] button:active{background:var(--line)!important}
