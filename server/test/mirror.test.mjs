@@ -1316,6 +1316,41 @@ test('이미 쓰는 바깥 주소를 배워 QR과 앱에 넣고, 도메인 뒤�
   assert.equal((await get('/__parlor/hello?n=x', {})).status, 400);
 });
 
+test('잠깐 끊겼다 이으면 놓친 것만 받고, 보내던 입력이 끊겼으면 전체를 다시 받음', async () => {
+  await tab.send('Page.navigate', { url: `http://127.0.0.1:${mirror.port}/__parlor/` });
+  await waitFor(`/^count:/.test(document.querySelector('#b')?.textContent)`, 15000);
+  await mirror.evaluate(`(() => { const d = document.createElement('div'); d.id = 'gap'; d.innerHTML = '<p>가</p><canvas id="gapc" width="20" height="20"></canvas>'; document.body.append(d); const g = d.lastChild.getContext('2d'); g.fillStyle = '#f00'; g.fillRect(0, 0, 20, 20); })()`);
+  const red = `(() => { const c = document.querySelector('#gapc'); const d = c?.getContext('2d').getImageData(10, 10, 1, 1).data; return !!d && d[0] > 200 && d[1] < 60; })()`;
+  await waitFor(`document.querySelector('#gap p')?.textContent === '가'`); await waitFor(red);
+  await new Promise((r) => setTimeout(r, 400));
+  // 끊긴 동안에는 어디에도 못 잇게 한다
+  await evalOn(`(() => { const E = window.realES ||= EventSource; window.urls = []; window.hold = false; window.EventSource = class extends E { constructor(u) { urls.push(u); super(hold ? 'http://127.0.0.1:1/' : u); window.nowES = this; } }; })()`);
+  const cut = () => evalOn(`(() => { hold = true; const e = new Event('online'); window.nowES?.dispatchEvent(new Event('error')); return 1; })()`);
+  // 첫 줄기는 감싸기 전 것이라 끊을 손잡이가 없다 → 다른 폰이 가져갔다 놓는 대신, 오래 잠든 것처럼 다시 잇게 한다
+  await evalOn(`(() => { const now = Date.now; Date.now = () => now() + 60000; document.dispatchEvent(new Event('visibilitychange')); Date.now = now; return 1; })()`);
+  await waitFor('!!window.nowES && nowES.readyState === 1');
+  await new Promise((r) => setTimeout(r, 500));
+  await evalOn(`window.keep = document.querySelector('#gap p'); 1`);
+  await cut(); await new Promise((r) => setTimeout(r, 200));
+  for (const t of ['나', '다', '라']) { await mirror.evaluate(`document.querySelector('#gap p').firstChild.data += '${t}'`); await new Promise((r) => setTimeout(r, 80)); }
+  assert.equal(await evalOn(`document.querySelector('#gap p').textContent`), '가');
+  await evalOn('hold = false');
+  await waitFor(`document.querySelector('#gap p')?.textContent === '가나다라'`);
+  assert.equal(await evalOn(`document.querySelector('#gap p') === keep`), true, '화면을 통째로 다시 그림');
+  assert.match(await evalOn('urls.at(-1)'), /&at=\d+/);
+  await tap('#b'); // 이은 뒤에도 눌린다
+  const n = await mirror.evaluate(`document.querySelector('#b').textContent`); await waitFor(`document.querySelector('#b').textContent === '${n}'`);
+  // 보내던 입력이 닿지 못했으면 전체를 다시 받는다. 캔버스 그림도 다시 온다
+  await evalOn(`(() => { const f = window.fetch; window.fetch = (u, o) => (/parlor\\/event/.test(u) ? Promise.reject(new TypeError('끊김')) : f(u, o)); window.fetchBack = () => { window.fetch = f; }; })()`);
+  await tap('#b'); await new Promise((r) => setTimeout(r, 100));
+  await cut(); await new Promise((r) => setTimeout(r, 200));
+  await evalOn('fetchBack(), hold = false');
+  await waitFor(`document.querySelector('#gap p')?.textContent === '가나다라' && document.querySelector('#gap p') !== keep`);
+  await waitFor(red);
+  await evalOn('window.EventSource = window.realES; 1');
+  await mirror.evaluate(`document.querySelector('#gap').remove()`);
+});
+
 test('PC에서 저장한 뒤 폰이 들어오면 리스를 새로 열어 최신을 보여 주고, 아니면 쓰던 화면 그대로 둠', async () => {
   const count = (n) => waitFor(`document.querySelector('#b')?.textContent === 'count:${n}'`, 15000);
   const open = async () => { await tab.send('Page.navigate', { url: `http://127.0.0.1:${mirror.port}/__parlor/` }); await waitFor(`/^count:/.test(document.querySelector('#b')?.textContent)`, 15000); };

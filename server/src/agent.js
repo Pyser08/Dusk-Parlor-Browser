@@ -67,6 +67,7 @@
       return o;
     }
     o.n = tag;
+    if (tag === 'canvas') canvasLast.delete(n); // 폰에는 빈 캔버스가 새로 생기니 그림도 다시 보낸다
     if (n.namespaceURI !== HTML) o.ns = n.namespaceURI === SVG ? 1 : n.namespaceURI;
     const a = [];
     for (const k of n.getAttributeNames()) if (!dropAttr(n, k)) a.push(k, fix(n.getAttribute(k) ?? ''));

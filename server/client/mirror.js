@@ -10,14 +10,17 @@
   let chain = ready;
   let line = new AbortController(); // 연결을 새로 이을 때, 죽은 연결에 걸려 있던 요청을 놓아준다
   let stale = () => {};             // 답이 없거나 거절되면 연결이 살아 있는지 확인한다(맨 아래)
+  let flying = 0, lost = false;     // 보내는 중인 입력 수, 서버에 닿았는지 모르는 입력이 있는지
   const post = (path, body) => {
+    flying++;
     chain = chain.then(async () => {
       const t = setTimeout(() => stale(), 5000);
       try {
         const r = await fetch('/__parlor/' + path, { method: 'POST', headers: H({ 'content-type': 'application/json' }), body: JSON.stringify(body), signal: line.signal });
+        if (!r.ok) lost = true;
         if (r.status === 409) stale();
       } finally { clearTimeout(t); }
-    }).catch(() => {});
+    }).catch((e) => { if (e?.name !== 'AbortError') lost = true; }).then(() => { flying--; }); // 다시 이을 때 놓은 것은 connect가 flying으로 안다
     return chain;
   };
 
@@ -928,9 +931,11 @@
   addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(sendViewport, 150); });
   sendViewport();
 
-  // 끊기면 같은 sid로 다시 붙고, 붙을 때마다 서버가 전체 화면을 다시 보낸다.
+  // 끊기면 같은 sid로 다시 붙고, 어디까지 받았는지(at) 알려 놓친 것만 받는다. 서버에 그 기록이 없거나,
+  // 끊길 때 보내던 입력이 있어 서버와 어긋났을 수 있으면 전체 화면을 다시 받는다.
   // 그 사이 다른 폰이 탭을 가져갔으면 서버가 bye를 보내고, 그때는 다시 붙지 않는다.
   let es = null, seen = Date.now(), gone = false, wait = 0;
+  let at = 0; // 마지막으로 그린 변화의 차례 번호
   let tell = 0, fails = 0, linked = false; // linked: 지금 줄기로 서버의 답을 받았는지
   const ver = /[?&]v=([\w-]+)/.exec(document.currentScript?.src || '')?.[1]; // 이 화면 코드의 판
   const again = (ms) => {
@@ -944,7 +949,9 @@
   const back = () => { clearTimeout(tell); tell = 0; fails = 0; linked = true; UI.offline(false); };
   const connect = () => {
     seen = Date.now();
-    const e = (es = new EventSource('/__parlor/stream?v=2' + (sid ? '&sid=' + encodeURIComponent(sid) : '')));
+    if (lost || flying) at = 0;
+    lost = false;
+    const e = (es = new EventSource('/__parlor/stream?v=2' + (sid ? '&sid=' + encodeURIComponent(sid) + (at ? '&at=' + at : '') : '')));
     e.addEventListener('hello', (m) => {
       seen = Date.now();
       try {
@@ -962,7 +969,7 @@
       seen = Date.now();
       let msg;
       try { msg = JSON.parse(m.data); } catch { return; }
-      if (msg && Array.isArray(msg.ops)) Texts.then(msg.x, () => onMessage(msg));
+      if (msg && Array.isArray(msg.ops)) Texts.then(msg.x, () => { if (e !== es) return; if (msg.n) at = msg.n; onMessage(msg); });
     };
     e.onerror = () => {
       if (e !== es) return;

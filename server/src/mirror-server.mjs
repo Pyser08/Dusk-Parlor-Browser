@@ -121,17 +121,38 @@ export async function startMirror(o) {
     for (const op of ops) { if (op.root) walk(op.root); else if (op.c) walk(op); }
     return x.size ? `"x":${JSON.stringify([...x])},"ops":${JSON.stringify(ops)}` : null;
   };
+  // 화면이 바뀐 기록. 차례 번호(n)를 붙여 최근 것을 들고 있다가, 잠깐 나갔다 온 폰에는 놓친 것만 보낸다.
+  // 소리·알림·파일처럼 그때 한 번으로 끝나는 것은 넣지 않는다(예전처럼 폰이 없으면 버린다).
+  const SCREEN = /^(snap|kids|attr|text|more|val|scroll|canvas|frame)$/;
+  const LOG_MAX = 1e6;
+  let seq = 0, logSize = 0, log = []; // { n, f, ops, all: 화면 전체인지 }
+  const lineOf = (res, e, kind) => {
+    const body = (res.light && (e.light ??= lighten(e.ops))) || `"ops":${e.ops}`;
+    statSent(body.length, kind);
+    return `data: {"f":${JSON.stringify(e.f)},${e.n ? `"n":${e.n},` : ''}${body}}\n\n`;
+  };
   const broadcast = (f, opsJson) => {
     dbg('보냄', f, opsJson.slice(0, 80));
-    if (!clients.size) return;
-    const line = (body) => `data: {"f":${JSON.stringify(f)},${body}}\n\n`;
-    const plain = `"ops":${opsJson}`;
-    let light = null;
-    for (const res of clients) {
-      const body = res.light ? (light ??= lighten(opsJson) || plain) : plain;
-      statSent(body.length, opsJson.slice(0, 40).match(/"op":"(\w+)"/)?.[1] || '?');
-      res.write(line(body));
+    const kind = opsJson.slice(0, 40).match(/"op":"(\w+)"/)?.[1] || '?';
+    const e = { n: 0, f, ops: opsJson };
+    if (SCREEN.test(kind)) {
+      e.n = ++seq;
+      e.all = kind === 'snap' && f === 'top';
+      if (e.all) { log = []; logSize = 0; } // 전체가 새로 가면 그 앞은 필요 없다
+      log.push(e);
+      logSize += opsJson.length;
+      while (logSize > LOG_MAX) logSize -= log.shift().ops.length;
     }
+    for (const res of clients) res.write(lineOf(res, e, kind));
+  };
+  /** 폰이 at번까지 받았다면 그 뒤만 보낸다. 기록이 모자라면 false */
+  const resume = (res, at) => {
+    if (!(at > 0) || at > seq) return false;
+    if (at < seq) {
+      if (!log.length || (log[0].n > at + 1 && !log[0].all)) return false;
+      for (const e of log) if (e.n > at) res.write(lineOf(res, e, 'resume'));
+    }
+    return true;
   };
 
   // ── 프레임 표 (DESIGN-frames.md) ──
@@ -845,6 +866,7 @@ export async function startMirror(o) {
         if (current && current.sid !== old) bye(current);
         const mine = { sid: old || randomBytes(9).toString('base64url'), res: out, key: sessionOf(req) };
         current = mine;
+        const same = old && old === owner; // 마지막으로 쓰던 폰이 돌아왔다
         owner = mine.sid;
         out.write(`event: hello\ndata: ${JSON.stringify({ sid: mine.sid, v: clientJs().tag })}\n\n`);
         // 서버가 새로워졌는데 폰이 옛 화면 코드로 다시 이었으면 화면을 새로 열게 한다. 앱을 껐다 켜지 않아도 되게.
@@ -854,6 +876,7 @@ export async function startMirror(o) {
           out.write(`data: ${JSON.stringify({ f: 'top', ops: [{ op: 'snap', title: '', root: el(1, 'html', [], [el(2, 'head', [], [el(3, 'meta', [['http-equiv', 'refresh'], ['content', '0']], [])]), el(4, 'body', [], [])]) }] })}\n\n`);
         }
         if (o.dusk && !state.duskHintDone) out.write(`data: ${JSON.stringify({ f: 'top', ops: [{ op: 'duskhint' }] })}\n\n`);
+        const kept = same && resume(out, Number(url.searchParams.get('at')));
         clients.add(out);
         // 새로 연 화면에는 전에 띄운 '파일을 골라 주세요'가 없으니, 기다리던 것은 취소로 끝낸다
         if (!old) for (const [id, c] of choosers) { choosers.delete(id); c.done(true); }
@@ -861,7 +884,7 @@ export async function startMirror(o) {
         const ping = setInterval(() => out.write('event: ping\ndata: 1\n\n'), 15000);
         req.on('close', () => { clients.delete(out); clearInterval(ping); if (current === mine) { current = null; leftAt = Date.now(); } });
         if (!old || Date.now() - leftAt > 60000) enqueue(freshen); // 잠깐 끊긴 것이면 쓰던 글이 날아가지 않게 그대로 둔다
-        enqueue(snapAll);
+        if (!kept) enqueue(snapAll);
       } else if (req.method === 'POST' && p.startsWith('/__parlor/') && (!owner || req.headers['x-parlor-sid'] !== owner)) {
         // 끊긴 폰(또는 아직 연결 전)의 입력은 받지 않는다
         res.writeHead(409).end();
