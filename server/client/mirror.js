@@ -328,13 +328,15 @@
       return j.back || all >= 1e5 ? null : { w: all, h: 0 };
     }
     const poor = (el, b) => { if (b.full) return false; const [w, h] = box(el); return b.w < w * px(w) * 0.7 && b.h < h * px(w) * 0.7; };
+    // 한 화면 앞까지 미리 받는다. 휙 밀어도 빈 그림이 보이지 않게
+    const AHEAD = Math.max(600, Math.min(1400, innerHeight || 0)) + 'px';
     const seen = new IntersectionObserver((es) => {
       for (const e of es) for (const j of [pics.get(e.target), backs.get(e.target)]) {
         if (!j || j.done) continue;
         if (e.isIntersecting) want.add(j); else want.delete(j);
       }
       pump();
-    }, { rootMargin: '300px', scrollMargin: '300px' });
+    }, { rootMargin: AHEAD, scrollMargin: AHEAD });
     // 작게 받은 그림을 크게 펼치면 큰 것으로 다시 받는다
     const grown = new ResizeObserver((es) => {
       for (const e of es) for (const j of [pics.get(e.target), backs.get(e.target)]) {
