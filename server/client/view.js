@@ -177,9 +177,9 @@
 
   const VEIL = '[class*="bg-black/50"], [class*="bg-black/80"], [class*="bg-overlay/"]';
   function floats() {
-    for (const m of qa('.risu-chat-menu, [role=menu]')) part(m, 'menu');
+    for (const m of qa('.risu-chat-menu, [role=menu]')) beside(part(m, 'menu'));
     const mm = q('body .fixed.z-50.flex-col > .button-icon-tts, body .fixed.z-50.flex-col > .button-icon-remove, body .fixed.z-50.flex-col > .button-icon-copy')?.parentElement;
-    part(mm, 'menu');
+    beside(part(mm, 'menu'));
     for (const v of qa(VEIL)) {
       const pos = v.classList;
       if (!(pos.contains('absolute') || pos.contains('fixed')) || !v.childElementCount || v.closest('[data-chat-index]')) continue;
@@ -232,15 +232,23 @@
   }
   const paint = () => { kind = findKind(); clear(); dress(); tag(); gear(); };
 
-  // 메뉴는 누른 자리 옆에 뜬다. 서버가 정한 자리는 서버 화면 기준이라 쓰지 않는다
+  // 메뉴는 누른 자리 옆에 뜬다. 서버가 정한 자리는 서버 화면 기준이라 쓰지 않는다.
+  // html에 적으면 누를 때마다 화면 전체의 모양을 다시 계산하므로, 기억만 해 두고 메뉴가 떴을 때 메뉴에 적는다
+  let press = null;
   addEventListener('pointerdown', (e) => {
-    const b = e.target.closest?.('button,[role=button]')?.getBoundingClientRect();
-    const x = b ? (b.left + b.right) / 2 : e.clientX;
-    html.style.setProperty('--tx', Math.round(x) + 'px');
-    html.style.setProperty('--ty', Math.round(b ? b.bottom : e.clientY) + 'px');
-    html.style.setProperty('--tb', Math.round(innerHeight - (b ? b.top : e.clientY)) + 'px');
-    html.toggleAttribute('data-low', e.clientY > innerHeight * 0.5);
+    if (any()) press = { b: e.target.closest?.('button,[role=button]'), x: e.clientX, y: e.clientY, at: null };
+    // 메뉴가 뜰 때는 누른 단추가 없어졌을 수 있어 자리를 미리 잰다
+    if (press?.b) { const r = press.b.getBoundingClientRect(); press.at = [r.left + r.width / 2, r.top, r.bottom]; }
   }, true);
+  function beside(m) {
+    if (!m || !press) return;
+    const [x, top, bottom] = press.at || [press.x, press.y, press.y];
+    for (const [k, v] of [['--tx', x], ['--ty', bottom], ['--tb', innerHeight - top]]) {
+      const px = Math.round(v) + 'px';
+      if (m.style.getPropertyValue(k) !== px) m.style.setProperty(k, px);
+    }
+    m.toggleAttribute('data-low', press.y > innerHeight * 0.5);
+  }
 
   // 메뉴가 떠 있을 때 바깥을 누르면 메뉴만 닫는다. 뒤에 있던 단추가 같이 눌리지 않게 한다
   addEventListener('click', (e) => {
@@ -360,10 +368,18 @@
 
   // 글이 써지는 동안에는 이미 이름표가 붙은 본문 안만 바뀐다. 그때는 다시 붙이지 않는다
   const inText = (o) => { const n = P.node(o.op === 'kids' ? o.p : o.i); const e = n?.nodeType === 1 ? n : n?.parentElement; return !!e?.closest?.('[data-s=text]'); };
+  // 이름표와 상관없는 속성. style은 우리가 자리를 적어 두는 html과 메뉴에서만 본다
+  const plain = (o) => { if (/^x-/.test(o.k)) return true; if (o.k !== 'style') return false; const n = P.node(o.i); return n !== html && !n?.matches?.('[part=menu]'); };
   P.hooks.after = (ops) => {
     const snap = ops.some((o) => o.op === 'snap');
     if (snap || !kind) { const k = findKind(); if (k !== kind) { kind = k; wear(); } }
-    if (!snap && ops.every((o) => (o.op !== 'kids' && o.op !== 'attr') || inText(o))) return;
+    if (!snap) {
+      const big = ops.filter((o) => (o.op === 'kids' || (o.op === 'attr' && !plain(o))) && !inText(o));
+      if (!big.length) return;
+      // 메시지 안만 바뀌었으면 그 메시지에만 이름표를 다시 붙인다
+      const at = new Set(big.map((o) => { const n = P.node(o.op === 'kids' ? o.p : o.i); return n?.nodeType === 1 ? n.closest('.risu-chat[data-chat-index]') : null; }));
+      if (any() && !at.has(null) && ![...at].some((m) => q('.risu-chat-menu, [role=menu]', m) || !m.hasAttribute('part'))) { for (const m of at) message(m); return; }
+    }
     tag(); dress(); gear();
   };
   const api = { get opt() { return opt; }, set(o) { opt = { ...opt, ...o, on: { ...opt.on, ...o.on } }; save(); wear(); paint(); }, paint, open, close, kind: () => kind };

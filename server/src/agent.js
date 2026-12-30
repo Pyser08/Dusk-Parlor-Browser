@@ -19,7 +19,8 @@
 
   const idOf = (n) => {
     let i = ids.get(n);
-    if (!i) { i = nextId++; ids.set(n, i); byId.set(i, new WeakRef(n)); }
+    if (!i) { i = nextId++; ids.set(n, i); }
+    if (!byId.has(i)) byId.set(i, new WeakRef(n)); // 떼었다가(unsend) 다시 붙인 노드
     return i;
   };
   const at = (i) => byId.get(i)?.deref() || null;
@@ -35,32 +36,52 @@
   const keep = (n) => n.nodeType === 1 || n.nodeType === 3 || n.nodeType === 8;
   // iframe 내용은 프레임별로 따로 미러하므로 원본 문서 주소(src/srcdoc)는 보내지 않는다.
   const FRAME_ATTR = /^(src|srcdoc)$/i;
-  const dropAttr = (n, name) => /^on/i.test(name) || (n.tagName === 'IFRAME' && FRAME_ATTR.test(name));
+  const dropAttr = (n, name) => ((name.charCodeAt(0) | 32) === 111 && (name.charCodeAt(1) | 32) === 110) // on으로 시작하는 것
+    || (n.localName === 'iframe' && FRAME_ATTR.test(name));
 
-  function ser(n) {
+  // 노드 하나를 글로 옮긴 모양. 폰의 build와 짝이다:
+  //   글자 { v }, 요소 { n: 이름, a: [속성, 값, …], c: [자식…], ns }, 그 밖 { t: 8 }. 빈 것은 적지 않는다.
+  //   i(번호)는 바로 앞 노드의 다음 번호면 적지 않는다. 그러면 같은 창을 다시 열 때 글이 똑같아져 압축하면 거의 남지 않는다.
+  // 속성은 이름으로 읽는다. n.attributes를 훑으면 속성마다 객체가 생겨 두 배 느리고 메모리에도 계속 남는다.
+  const HTML = 'http://www.w3.org/1999/xhtml';
+  const SVG = 'http://www.w3.org/2000/svg';
+  let last = 0;
+  const ser = (n) => { last = -1; return pack(n); }; // 맨 위 노드에는 번호가 꼭 있다
+  function pack(n) {
     const i = idOf(n);
     sent.add(i);
+    const o = {};
+    if (i !== last + 1) o.i = i;
+    last = i;
     if (n.nodeType === 3) {
-      return { i, t: 3, v: n.parentNode?.nodeName === 'STYLE' ? fix(n.data) : n.data };
+      o.v = n.parentNode?.nodeName === 'STYLE' ? fix(n.data) : n.data;
+      return o;
     }
-    if (n.nodeType !== 1) return { i, t: 8 };
-    const tag = n.tagName;
+    if (n.nodeType !== 1) { o.t = 8; return o; }
+    const tag = n.localName;
     // 스크립트는 폰으로 보내지 않는다(실행은 서버에서만).
-    if (tag === 'SCRIPT' || tag === 'NOSCRIPT' || tag === 'BASE' ||
-        (tag === 'LINK' && SKIP_LINK.test(n.getAttribute('rel') || ''))) {
+    if (tag === 'script' || tag === 'noscript' || tag === 'base' ||
+        (tag === 'link' && SKIP_LINK.test(n.getAttribute('rel') || ''))) {
       skipped.add(n);
-      return { i, t: 8 };
+      o.t = 8;
+      return o;
     }
+    o.n = tag;
+    if (n.namespaceURI !== HTML) o.ns = n.namespaceURI === SVG ? 1 : n.namespaceURI;
     const a = [];
-    for (const at of n.attributes) if (!dropAttr(n, at.name)) a.push([at.name, fix(at.value)]);
-    const o = { i, t: 1, n: n.localName, a, c: [] };
-    if (n.namespaceURI !== 'http://www.w3.org/1999/xhtml') o.ns = n.namespaceURI;
+    for (const k of n.getAttributeNames()) if (!dropAttr(n, k)) a.push(k, fix(n.getAttribute(k) ?? ''));
+    if (a.length) o.a = a;
     if (isField(n)) {
       o.v = n.value;
       if (n.type === 'checkbox' || n.type === 'radio') o.k = n.checked;
     }
-    for (const c of n.childNodes) if (keep(c)) o.c.push(ser(c));
-    kidsOf.set(i, o.c.map((c) => c.i));
+    const kids = [];
+    for (let c = n.firstChild; c; c = c.nextSibling) {
+      if (!keep(c)) continue;
+      (o.c ||= []).push(pack(c));
+      kids.push(ids.get(c));
+    }
+    kidsOf.set(i, kids);
     return o;
   }
 
@@ -69,8 +90,9 @@
     // 앱이 자식을 나중에 떼면 변화 기록에 안 잡히므로, 폰이 가진 자식 목록으로도 따라 내려간다(다른 곳에 살아 있으면 그대로 둠)
     const had = kidsOf.get(i) || [];
     if (i) { sent.delete(i); kidsOf.delete(i); }
-    for (const c of n.childNodes) unsend(c);
+    for (let c = n.firstChild; c; c = c.nextSibling) unsend(c);
     for (const k of had) { const c = at(k); if (c && sent.has(k) && !c.isConnected) unsend(c); }
+    if (i) byId.delete(i); // 남겨 두면 창을 여닫을 때마다 끝없이 쌓인다
   }
 
   // 리수는 답변이 한 토막 올 때마다 메시지 HTML을 통째로 갈아 끼운다. 그대로 보내면 같은 글을 매번 다시
@@ -95,11 +117,12 @@
       return i;
     }
     if (n.nodeType !== 1) return i;
-    for (const at of n.attributes) {
-      if (!dropAttr(n, at.name) && old.getAttribute(at.name) !== at.value) ops.push({ op: 'attr', i, k: at.name, v: fix(at.value) });
+    for (const k of n.getAttributeNames()) {
+      const v = n.getAttribute(k);
+      if (!dropAttr(n, k) && old.getAttribute(k) !== v) ops.push({ op: 'attr', i, k, v: fix(v ?? '') });
     }
-    for (const at of old.attributes) {
-      if (!dropAttr(n, at.name) && !n.hasAttribute(at.name)) ops.push({ op: 'attr', i, k: at.name, v: null });
+    for (const k of old.getAttributeNames()) {
+      if (!dropAttr(n, k) && !n.hasAttribute(k)) ops.push({ op: 'attr', i, k, v: null });
     }
     // 프레임워크는 상자를 버릴 때 자식부터 하나씩 떼기도 한다 → 지금 자식이 아니라 폰이 가진 자식과 비교한다
     const was = (kidsOf.get(i) || []).map(at);
@@ -130,10 +153,15 @@
     if (now >= due) flush();
     else flushTimer = setTimeout(tick, due - now);
   };
+  // 누른 뒤의 첫 변화는 모으지 않고 바로 보낸다. 기다리면 리스가 자리를 재고 Chrome이 화면을 칠하는 일(0.1초쯤)이 먼저 끼어든다.
+  let quick = 0;
+  let pressed = 0;
+  for (const k of ['pointerdown', 'click', 'keydown']) window.addEventListener(k, () => { quick = 2; pressed = performance.now(); }, true);
   const mo = new MutationObserver((recs) => {
     lastRec = performance.now();
     if (!buf.length) firstRec = lastRec;
     for (const r of recs) buf.push(r);
+    if (quick && lastRec - pressed < 1000) { quick--; flush(); return; }
     if (!flushTimer) flushTimer = setTimeout(tick, 10);
   });
   // 메시지가 내 말인지 캐릭터 말인지는 화면만 봐서는 알 수 없어서, 리스 데이터를 읽어 이름표를 달아 둔다(읽기만 함).
@@ -206,6 +234,9 @@
         c.push(ci ? { r: ci } : ser(ch));
       }
       const pi = ids.get(p);
+      // 상자를 버리고 똑같이 다시 만든 것은 짝을 물려받아 폰에는 그대로 있다. 그러면 보낼 것이 없다
+      const was = kidsOf.get(pi);
+      if (was && was.length === c.length && c.every((x, k) => x.r === was[k])) continue;
       kidsOf.set(pi, c.map((x) => x.r || x.i));
       ops.push({ op: 'kids', p: pi, c });
     }

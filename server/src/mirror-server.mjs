@@ -114,7 +114,7 @@ export async function startMirror(o) {
     const walk = (n) => {
       if (!n?.c) return;
       for (const c of n.c) {
-        if (n.n === 'style' && c.t === 3 && c.v?.length > LONG) { c.x = keepText(c.v); delete c.v; x.add(c.x); } else walk(c);
+        if (n.n === 'style' && c.v?.length > LONG) { c.x = keepText(c.v); delete c.v; x.add(c.x); } else walk(c);
       }
     };
     const ops = JSON.parse(opsJson);
@@ -174,6 +174,7 @@ export async function startMirror(o) {
         functionDeclaration: 'function () { return window.__parlor ? [__parlor.idOf(this), window.__parlorKey || "top"] : [0, "top"]; }',
         returnByValue: true,
       });
+      rec.parentSess.send('Runtime.releaseObject', { objectId: object.objectId }).catch(() => {});
       dbg('linkOwner', rec.key, JSON.stringify(r.result.value ?? r.exceptionDetails?.text));
       [rec.owner, rec.parentKey] = r.result.value || [0, 'top'];
       if (rec.owner) broadcast(rec.parentKey, JSON.stringify([{ op: 'frame', owner: rec.owner, key: rec.key }]));
@@ -538,6 +539,7 @@ export async function startMirror(o) {
   }
 
   const blobCache = new Map();
+  let blobSize = 0;
   // blob 그림 가져오기: 한 번에 2개까지, 같은 그림은 한 번만
   const blobInflight = new Map();
   let blobActive = 0;
@@ -564,7 +566,9 @@ export async function startMirror(o) {
     if (!b) return null;
     const v = { type: b.t, body: Buffer.from(b.d, 'base64') };
     blobCache.set(u, v);
-    if (blobCache.size > 300) blobCache.delete(blobCache.keys().next().value);
+    blobSize += v.body.length;
+    // 큰 그림이 많아도 64MB까지만 들고 있는다
+    for (const [k, x] of blobCache) { if ((blobSize <= 64e6 && blobCache.size <= 300) || k === u) break; blobCache.delete(k); blobSize -= x.body.length; }
     return v;
   }
 

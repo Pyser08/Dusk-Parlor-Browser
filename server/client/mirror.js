@@ -193,7 +193,11 @@
     const buffers = new Map(); // src → Promise<AudioBuffer>
     let pending = [];
     const audio = () => (ctx ||= new (window.AudioContext || window.webkitAudioContext)());
+    // 사파리(아이폰·아이패드의 모든 브라우저)는 누르는 순간에만 잠금을 풀 수 있어 미리 만든다.
+    // 다른 브라우저는 한 번이라도 눌렀으면 나중에 만들어도 되고, 만드는 동안 화면이 멈추므로 소리가 처음 날 때 만든다.
+    const strict = !/Chrome|Firefox/.test(navigator.userAgent);
     const unlock = () => {
+      if (!strict && !ctx && !pending.length) return;
       try { audio().resume(); } catch {}
       try { if (window.speechSynthesis && !unlock.spoke) { unlock.spoke = true; speechSynthesis.speak(new SpeechSynthesisUtterance('')); } } catch {}
       const p = pending;
@@ -246,7 +250,7 @@
       if (locked && op.op === 'media') {
         pending.push(op);
         try { audio().resume().then(() => { if (ctx.state === 'running') unlock(); }); } catch {}
-        UI.sound(unlock);
+        setTimeout(() => { if (pending.length) UI.sound(unlock); }, strict ? 0 : 500);
         return;
       }
       if (op.op === 'media' && op.src) play(op);
@@ -454,9 +458,12 @@
     BASE.href = location.origin + '/';
 
     const reg = (id, n) => { nodes.set(id, n); idOf.set(n, id); };
-    const setAttrs = (el, attrs) => {
-      for (const a of [...el.attributes]) el.removeAttribute(a.name);
-      for (const [k, v] of attrs) try { if (!Pics.put(el, k, v)) el.setAttribute(k, v); } catch {}
+    const putAttrs = (el, a) => {
+      for (let q = 0; q < (a?.length || 0); q += 2) if (safeAttr(el, a[q])) try { if (!Pics.put(el, a[q], a[q + 1])) el.setAttribute(a[q], a[q + 1]); } catch {}
+    };
+    const setAttrs = (el, a) => {
+      for (const k of el.getAttributeNames()) el.removeAttribute(k);
+      putAttrs(el, a);
     };
 
     // iframe은 폰에서 같은 출처 빈 문서로 만들고, 내용은 프레임 메시지로 채운다.
@@ -478,22 +485,25 @@
       n.value = o.v;
     }
 
-    function build(o) {
+    // 서버의 pack이 보낸 글을 노드로 만든다. 번호(i)가 없으면 바로 앞 노드의 다음 번호다
+    let last = 0;
+    const num = (o) => (last = o.i ?? last + 1);
+    const build = (o) => { last = -1; return make(o); };
+    function make(o) {
+      const i = num(o);
       let n;
-      if (o.t === 3) n = document.createTextNode(o.x ? Texts.get(o.x) : o.v);
-      else if (o.t !== 1) n = document.createComment('');
-      else {
-        try {
-          n = o.ns ? document.createElementNS(o.ns, o.n) : document.createElement(o.n);
-          for (const [k, v] of o.a) if (safeAttr(n, k)) try { if (!Pics.put(n, k, v)) n.setAttribute(k, v); } catch {}
+      if (o.n) {
+        try { n = o.ns ? document.createElementNS(o.ns === 1 ? 'http://www.w3.org/2000/svg' : o.ns, o.n) : document.createElement(o.n); } catch { n = document.createComment(''); }
+        const el = n.nodeType === 1;
+        if (el) {
+          putAttrs(n, o.a);
           if (n.localName === 'iframe') prepFrame(n);
-          for (const c of o.c) n.appendChild(build(c));
-          if ('v' in o) setVal(n, o);
-        } catch {
-          n = document.createComment('');
         }
-      }
-      reg(o.i, n);
+        // 만들 수 없는 요소여도 자식은 훑어야 뒤의 번호가 맞는다
+        if (o.c) for (const c of o.c) { const k = make(c); if (el) n.appendChild(k); }
+        if (el && 'v' in o) setVal(n, o);
+      } else n = o.t === 8 ? document.createComment('') : document.createTextNode(o.x ? Texts.get(o.x) : o.v);
+      reg(i, n);
       return n;
     }
 
@@ -510,19 +520,18 @@
     function applySnap(op) {
       nodes.clear();
       const html = document.documentElement;
+      last = -1;
       setAttrs(html, op.root.a);
-      reg(op.root.i, html);
-      const kids = op.root.c.map((c) => {
-        if (c.t === 1 && (c.n === 'head' || c.n === 'body')) {
-          const el = c.n === 'head' ? document.head : document.body;
-          setAttrs(el, c.a);
-          const arr = c.c.map(build);
-          if (el === document.head) arr.unshift(BASE);
-          el.replaceChildren(...arr);
-          reg(c.i, el);
-          return el;
-        }
-        return build(c);
+      reg(num(op.root), html);
+      const kids = (op.root.c || []).map((c) => {
+        if (c.n !== 'head' && c.n !== 'body') return make(c);
+        const el = document[c.n];
+        reg(num(c), el);
+        setAttrs(el, c.a);
+        const arr = (c.c || []).map(make);
+        if (el === document.head) arr.unshift(BASE);
+        el.replaceChildren(...arr);
+        return el;
       });
       html.replaceChildren(...kids);
       if (key === 'top') document.title = op.title || 'Dusk Parlor';
