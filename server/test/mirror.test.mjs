@@ -782,7 +782,7 @@ test('화면 연결이 잠깐 끊긴 폰의 입력은 받고, 모르는 폰의 �
   assert.equal(await at('alive', sid), 409);
   assert.equal(await at('resnap', sid), 204);
   assert.equal(await at('resnap', 'x'), 409);
-  await tab.send('Page.reload');
+  await tab.send('Page.reload').catch(() => {}); // 폰 화면이 스스로 새로 여는 중이면 거절된다
   await waitFor(`!!document.querySelector('#b')`);
 });
 
@@ -954,7 +954,11 @@ test('무작위로 바꾸고 옮기고 되돌려도 폰 화면이 서버와 똑�
   })()`);
   for (let i = 0; i < 400; i++) {
     const want = await mirror.evaluate(`(fz(), document.querySelector('#fz').innerHTML)`);
-    await waitFor(`document.querySelector('#fz')?.innerHTML === ${JSON.stringify(want)}`, 3000);
+    await waitFor(`document.querySelector('#fz')?.innerHTML === ${JSON.stringify(want)}`, 3000).catch(async () => {
+      const got = await evalOn(`document.querySelector('#fz')?.innerHTML`);
+      await new Promise((r) => setTimeout(r, 5000));
+      throw new Error(`${i}번째에서 어긋남. 5초 뒤에는 ${await evalOn(`document.querySelector('#fz')?.innerHTML`) === want ? '맞음(늦은 것)' : '그대로(진짜 어긋남)'}\n서버 ${want}\n폰   ${got}`);
+    });
   }
   await mirror.evaluate(`document.querySelector('#fz').remove()`);
 });
@@ -1095,4 +1099,23 @@ test('이미 쓰는 바깥 주소를 배워 QR과 앱에 넣고, 도메인 뒤�
   assert.equal(createHash('sha256').update(raw).digest().subarray(0, 16).toString('base64url'), m[1]);
   assert.ok(verify('sha256', Buffer.from('dusk-parlor hello ' + n), new X509Certificate(raw).publicKey, Buffer.from(h.sig, 'base64')));
   assert.equal((await get('/__parlor/hello?n=x', {})).status, 400);
+});
+
+test('PC에서 저장한 뒤 폰이 들어오면 리스를 새로 열어 최신을 보여 주고, 아니면 쓰던 화면 그대로 둠', async () => {
+  const count = (n) => waitFor(`document.querySelector('#b')?.textContent === 'count:${n}'`, 15000);
+  const open = async () => { await tab.send('Page.navigate', { url: `http://127.0.0.1:${mirror.port}/__parlor/` }); await waitFor(`/^count:/.test(document.querySelector('#b')?.textContent)`, 15000); };
+  const save = () => fetch(`http://127.0.0.1:${mirror.port}/api/write`, { method: 'POST', body: 'x' }).then((r) => r.arrayBuffer());
+  const now = () => evalOn(`Number(document.querySelector('#b').textContent.slice(6))`);
+  await open();
+  const n = await now() + 1;
+  await tap('#b'); await count(n);
+  // 저장한 것이 없으면 그대로
+  await open(); await new Promise((r) => setTimeout(r, 800));
+  assert.equal(await now(), n);
+  // PC에서 저장했으면 새로 연다
+  await save(); await open(); await count(0);
+  // 그 뒤 폰에서도 만졌으면 쓰던 것을 버리지 않는다
+  await tap('#b'); await count(1); await save(); await new Promise((r) => setTimeout(r, 50));
+  await tap('#b'); await count(2); await open(); await new Promise((r) => setTimeout(r, 800));
+  assert.equal(await now(), 2);
 });

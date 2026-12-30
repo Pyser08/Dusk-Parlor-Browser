@@ -30,7 +30,7 @@ export function createDevices(file) {
 export function createCodes({ ttl = 300, tries = 10 } = {}) {
   let cur = null; let wait = 0;
   return {
-    make() { let code = ''; for (let i = 0; i < 8; i++) code += LETTERS[randomInt(LETTERS.length)]; cur = { code, until: Date.now() + ttl * 1000, left: tries }; return { code, ttl }; },
+    make(life = ttl) { let code = ''; for (let i = 0; i < 8; i++) code += LETTERS[randomInt(LETTERS.length)]; cur = { code, until: Date.now() + life * 1000, left: tries }; return { code, ttl: life }; },
     // 'ok' | 'wrong' | 'wait'. 틀리면 1초 쉬고, 여러 번 틀리면 그 코드는 버린다
     use(typed) {
       if (Date.now() < wait) return 'wait';

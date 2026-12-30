@@ -5,7 +5,7 @@
 //   3. parlor.json 만들기(있으면 그대로)
 //   4. pm2가 있으면: 리스(또는 Dusk Cellar 실행기) pm2 항목은 그대로 두고 포트만 안쪽으로 옮긴 뒤, 미러를 별도 pm2 'dusk-parlor'로 등록
 //      pm2가 없으면: 리스 폴더에 start_parlor(.command/.bat/.sh) 만들기
-// 옵션: --no-pm2  pm2를 건드리지 않음 · --port 번호(보통은 리스가 쓰던 포트를 저절로 이어받음) · --risu-port 7778 · --no-dusk  Dusk Atelier 안내·설치 버튼 끄기(--dusk로 다시 켬)
+// 옵션: --no-pm2  pm2를 건드리지 않음 · --port 번호(보통은 리스가 쓰던 포트를 저절로 이어받음) · --risu-port 7778 · --host 127.0.0.1(nginx 같은 앞단으로만 쓸 때) · --web https://risu.example.com(바깥 주소를 바로 적을 때) · --no-dusk  Dusk Atelier 안내·설치 버튼 끄기(--dusk로 다시 켬)
 //       --no-far  집 밖에서 들어오는 길 끄기, 같은 와이파이만 씀(--far로 다시 켬)
 "use strict";
 const fs = require("node:fs");
@@ -49,6 +49,8 @@ async function main() {
   if (args.includes("--port")) conf.port = Number(opt("--port"));
   if (args.includes("--risu-port")) conf.risuPort = Number(opt("--risu-port"));
   Object.assign(conf, choose(risuRoot, conf, mine?.risu[0]?.pm2_env?.PORT ?? mine?.risu[0]?.pm2_env?.env?.PORT ?? process.env.PORT));
+  if (args.includes("--host")) conf.host = opt("--host"); // 도메인 앞단(nginx 등)이 같은 컴퓨터에 있으면 127.0.0.1로 두어 바깥에 바로 열리지 않게 할 수 있다
+  if (args.includes("--web")) conf.web = opt("--web", ""); // 바깥 주소. 안 적어도 그 주소로 리스에 로그인하면 저절로 알아낸다
   conf.chromeBin = chrome;
   if (args.includes("--no-dusk")) conf.dusk = false;
   else if (args.includes("--dusk")) conf.dusk = true;
@@ -60,9 +62,10 @@ async function main() {
   else makeStartFiles(risuRoot);
 
   say("끝났어요.");
-  say(`  리스(PC): http://<서버>:${conf.port}/ (다른 포트를 쓰고 있었다면 --port 번호를 붙여 다시 설치해 주세요)`);
-  say("  도메인이나 터널로 밖에서 쓰고 있었다면 그 주소로 리스에 한 번 들어가 주세요. 앱이 그 주소를 알아 둬요.");
-  say(`  폰: Dusk Parlor 앱으로 아래 QR을 비추거나, 브라우저로 http://<서버>:${conf.port}/__parlor/pair 를 열어 코드를 넣어 주세요.`);
+  const at = conf.web ? conf.web.split(",")[0].replace(/\/+$/, "") : `http://<서버>:${conf.port}`;
+  say(`  리스(PC): ${at}/ (다른 포트를 쓰고 있었다면 --port 번호를 붙여 다시 설치해 주세요)`);
+  if (!conf.web) say("  도메인이나 터널로 밖에서 쓰고 있었다면 그 주소로 리스에 한 번 들어가 주세요. 앱이 그 주소를 알아 둬요.");
+  say(`  폰: Dusk Parlor 앱으로 아래 QR을 비추거나, 브라우저로 ${at}/__parlor/pair 를 열어 코드를 넣어 주세요.`);
   if (!pm2) return say("  QR은 위의 실행 파일로 켜면 나와요. 나중에 기기를 더 연결할 때는 폰의 '화면 설정 → 다른 기기 연결'에서도 만들 수 있어요.");
   // 방금 켠 미러가 뜨기를 기다렸다가 QR과 코드를 보여 준다
   const r = spawnSync(process.execPath, [path.join(__dirname, "src", "pair-cli.mjs")], { stdio: "inherit", env: { ...process.env, PARLOR_PROFILE: path.join(__dirname, "data", "profile"), PARLOR_WAIT: "90" } });
@@ -97,7 +100,7 @@ function registerPm2(pm2, conf, chrome, { list, risu }) {
     // 경로에 빈칸이 있으면 pm2가 파일이 아니라 명령어로 여긴다 → 이 폴더에서 본 짧은 이름으로 적는다
     name: "dusk-parlor", script: "src/cli.mjs", cwd: __dirname, interpreter: process.execPath,
     autorestart: true, restart_delay: 3000, max_memory_restart: "3G",
-    env: { PARLOR_TARGET: `http://127.0.0.1:${conf.risuPort}`, PARLOR_PORT: String(conf.port), PARLOR_HOST: "0.0.0.0", CHROME_BIN: chrome, PARLOR_PROFILE: path.join(__dirname, "data", "profile"), PARLOR_DUSK: conf.dusk === false ? "0" : "1", PARLOR_RELAY: conf.far === false ? "0" : "" },
+    env: { PARLOR_TARGET: `http://127.0.0.1:${conf.risuPort}`, PARLOR_PORT: String(conf.port), PARLOR_HOST: conf.host || "0.0.0.0", CHROME_BIN: chrome, PARLOR_PROFILE: path.join(__dirname, "data", "profile"), PARLOR_DUSK: conf.dusk === false ? "0" : "1", PARLOR_RELAY: conf.far === false ? "0" : "", PARLOR_WEB: conf.web || "" },
   };
   fs.writeFileSync(eco, "// parlor-setup.cjs가 만든 파일. 다시 설치하면 덮어써요.\nmodule.exports = " + JSON.stringify({ apps: [app] }, null, 2) + ";\n");
   if (list.some((p) => p.name === "dusk-parlor")) run(pm2, ["delete", "dusk-parlor"]);

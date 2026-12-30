@@ -161,6 +161,7 @@ export async function startMirror(o) {
     }
     rec.sess = sess;
     rec.contextId = c.id;
+    if (key === 'top') outside = 0; // 방금 새로 연 화면은 최신이다
     // 자식 iframe의 부모가 어느 프레임인지 알아낼 수 있도록 문서에 자기 키를 적어 둔다.
     sess.send('Runtime.evaluate', { expression: `window.__parlorKey = ${JSON.stringify(key)}`, contextId: c.id }).catch(() => {});
     if (key !== 'top') linkOwner(rec);
@@ -173,6 +174,8 @@ export async function startMirror(o) {
     keyByFrameId.delete(frameId);
     for (const [ck, k] of keyByContext) if (k === key) keyByContext.delete(ck);
   }
+
+  let outside = 0, touched = 0, leftAt = 0; // PC에서 마지막으로 저장한 때, 폰이 마지막으로 만진 때, 폰이 마지막으로 나간 때
 
   // 대화상자(alert/confirm/prompt). 폰이 답할 때까지 열어 두고, 폰이 없으면 바로 닫는다.
   let dialog = null; // { sess, type }
@@ -337,6 +340,15 @@ export async function startMirror(o) {
   frames.set('top', frames.get('top') || { key: 'top', frameId: topFrameId, sess: page, owner: 0 });
   await page.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
   await page.send('Page.navigate', { url: target.href });
+
+  // PC에서 저장하면 서버 Chrome의 리스는 옛 내용을 들고 있게 된다. 그대로 쓰면 저장이 거절되거나(RisuBard·PocketRisu)
+  // PC에서 쓴 것을 덮을 수 있어서(RisuAI), 폰이 들어올 때 리스를 새로 연다. PC의 저장은 모두 이 서버를 지나가서 알 수 있다.
+  async function freshen() {
+    if (!outside || touched > outside) return; // 폰에서도 그 뒤에 만졌으면 리스가 알아서 묻게 둔다
+    if (await evaluate("!!document.querySelector('.loadmove')").catch(() => true)) return; // 답변을 만드는 중
+    outside = 0;
+    await page.send('Page.reload').catch(() => {});
+  }
 
   // 폰이 붙으면 최상위 → 각 프레임 순서로 전체 화면을 다시 보낸다.
   async function snapAll() {
@@ -532,13 +544,14 @@ export async function startMirror(o) {
   // 앱이 함께 두드려 볼 주소들
   const routes = () => {
     const e = exits.get(), port = server.address().port;
-    return { web: e.web, lan: [...new Set([...lanAddresses().map((a) => `${a}:${port}`), ...e.raw])], far: far?.url || '' };
+    const near = /^(127\.|localhost$|::1$)/.test(o.host ?? '') ? [] : lanAddresses(); // 이 컴퓨터 안에서만 들으면 집 안 길은 없다
+    return { web: e.web, lan: [...new Set([...near.map((a) => `${a}:${port}`), ...e.raw])], far: far?.url || '' };
   };
   // 새 코드. QR 하나로 어디서든 이어지게 아는 길을 함께 넣는다: 앞의 주소#코드.지문.<다른 길들>
   // 다른 길은 쉼표로 잇는다: a:집 안이나 열어 둔 포트, 나머지는 중계. 도메인이 있으면 앞에 두어 앱 없이 카메라로 비춰도 열린다
   let far = null;
-  const newCode = () => {
-    const c = codes.make(), r = routes(), e = exits.get(), web = r.web[0];
+  const newCode = (life) => {
+    const c = codes.make(life), r = routes(), e = exits.get(), web = r.web[0];
     far?.code(c.code, c.ttl);
     const raw = [...new Set([r.lan[0], e.raw[0]].filter(Boolean))], base = web || `http://${raw.shift() || `127.0.0.1:${server.address().port}`}`;
     const more = [...raw.map((a) => 'a:' + a), ...(far ? [far.url.replace(/^wss:\/\//, '').replace(/^ws:\/\//, 'ws:')] : [])];
@@ -568,6 +581,8 @@ export async function startMirror(o) {
   }
 
   // ── /__parlor/ 밖의 요청은 리수로 그대로 넘긴다(PC에서 리수를 바로 쓰는 길) ──
+  // 리스에 저장하는 요청(세 리스 공통)
+  const WRITES = /^\/api\/(write|patch|remove|chat-content|characters|assets|backup|db|inlays|external-changes|migrate|risu-account)\b/;
   // 미러에 로그인한 기기에만 서버 Chrome의 쿠키(리스바드 HttpOnly 세션 등)를 붙인다. 미러 화면의 그림·CSS가 이 길로 온다.
   const HOP_REQ = new Set(['connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'host', 'proxy-connection']);
   async function proxy(req, res) {
@@ -599,6 +614,7 @@ export async function startMirror(o) {
     await new Promise((done) => {
       const up = mod.request({ host: target.hostname, port: target.port || (target.protocol === 'https:' ? 443 : 80), method: req.method, path: req.url, headers }, async (r) => {
         // 리스가 로그인을 확인하고 답한 요청이면, 이 사람이 들어온 주소는 진짜 우리 바깥 주소다
+        if (r.statusCode < 300 && WRITES.test(req.url) && (req.method !== 'GET' || req.url.startsWith('/api/remove'))) outside = Date.now();
         if (r.statusCode === 200 && req.headers['risu-auth'] && /^\/api\/(read|list|write|patch)\b/.test(req.url)) exits.learn(req);
         if (r.statusCode === 404 && viaPage) {
           const b = await blobLimited(req.url).catch(() => null);
@@ -695,7 +711,9 @@ export async function startMirror(o) {
       }
       if (p === '/__parlor/pair/new' && req.method === 'POST' && (loggedIn(req) || req.headers['x-parlor-key'] === localKey)) {
         if (loggedIn(req)) exits.learn(req);
-        const c = newCode();
+        // 이 컴퓨터에서 만들 때만 코드가 살아 있는 시간을 늘릴 수 있다(최대 하루)
+        const life = req.headers['x-parlor-key'] === localKey ? Math.min(86400, Number(url.searchParams.get('ttl')) || 0) : 0;
+        const c = newCode(life > 0 ? life : undefined);
         json({ ...c, svg: qrSvg(c.url), name: serverInfo().name });
         return;
       }
@@ -741,7 +759,8 @@ export async function startMirror(o) {
         if (!old) for (const [id, c] of choosers) { choosers.delete(id); c.done(true); }
         // 폰이 이 신호로 연결이 살아 있는지 안다(잠들거나 와이파이가 바뀌면 끊긴 줄 모르고 옛 화면에 머문다)
         const ping = setInterval(() => out.write('event: ping\ndata: 1\n\n'), 15000);
-        req.on('close', () => { clients.delete(out); clearInterval(ping); if (current === mine) current = null; });
+        req.on('close', () => { clients.delete(out); clearInterval(ping); if (current === mine) { current = null; leftAt = Date.now(); } });
+        if (!old || Date.now() - leftAt > 60000) enqueue(freshen); // 잠깐 끊긴 것이면 쓰던 글이 날아가지 않게 그대로 둔다
         enqueue(snapAll);
       } else if (req.method === 'POST' && p.startsWith('/__parlor/') && (!owner || req.headers['x-parlor-sid'] !== owner)) {
         // 끊긴 폰(또는 아직 연결 전)의 입력은 받지 않는다
@@ -751,6 +770,7 @@ export async function startMirror(o) {
       } else if (p === '/__parlor/event' && req.method === 'POST') {
         const ev = await readJson(req);
         const t0 = Date.now();
+        if (ev.type !== 'scroll' && ev.type !== 'hover') touched = t0;
         let t1 = 0;
         await enqueue(() => { t1 = Date.now(); return handleEvent(ev); });
         stats.events.push({ type: ev.type, wait: t1 - t0, run: Date.now() - t1, at: new Date(t0).toISOString().slice(11, 19) });
