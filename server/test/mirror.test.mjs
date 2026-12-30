@@ -1702,6 +1702,179 @@ test('UI 창: 기본과 Dusk UI를 고르고, 파일을 넣으면 써 본 뒤 �
   assert.equal(await evalOn(`document.querySelector('.settings-workspace').getAttribute('part')`), 'settings');
   await hit('[data-ui=base]');
   assert.equal(await evalOn(`document.querySelectorAll('[part]').length`), 0);
+  assert.equal(await evalOn(`Parlor.back()`), true); // 뒤로 가기는 우리 창부터 닫는다
+  assert.equal(await evalOn(`${sh}.getElementById('veil').hidden`), true);
   await mirror.evaluate(`document.getElementById('ui-fx').remove(); document.title = 'x'; 1`);
 });
 
+
+// ── 그림자 DOM으로 만든 플러그인 창(옴니넥서스처럼) ──
+const SHADE = `<!doctype html><html><head><style>body{margin:0;background:#123}</style></head><body><p id="boot">업데이트를 마치는 중</p><div id="host"></div><script>
+const s = host.attachShadow({ mode: 'open' }), $ = (q) => s.querySelector(q);
+s.innerHTML = '<style>.box{position:fixed;inset:0;background:rgb(1,2,3);color:#fff}</style><div class="box"><button id="x">닫기</button><button id="go"><svg width="20" height="20" viewBox="0 0 24 24" stroke="red"><path d="M12 5v14"/></svg></button><b id="n">0</b><input id="in"><p id="out"></p><div id="sc" style="height:80px;overflow:auto"><div style="height:900px">긴 글</div></div><span id="top">-</span><canvas id="cv" width="20" height="10"></canvas><button id="dlg">창</button><button id="pop">쪽지</button><div id="late"></div></div><dialog id="d"><button id="dx">안</button><i id="dn">0</i></dialog><div id="p" popover="manual">쪽지 글</div>';
+let n = 0, m = 0;
+$('#x').onclick = () => parent.postMessage('close', '*');
+$('#go').onclick = () => { $('#n').textContent = ++n; };
+$('#in').oninput = (e) => { $('#out').textContent = '받음:' + e.target.value; };
+$('#sc').onscroll = (e) => { $('#top').textContent = e.target.scrollTop > 150 ? '내려감' : '위'; };
+$('#dlg').onclick = () => $('#d').showModal();
+$('#dx').onclick = () => { $('#dn').textContent = ++m; };
+$('#pop').onclick = () => $('#p').togglePopover();
+$('#cv').getContext('2d').fillRect(0, 0, 20, 10);
+boot.remove();
+addEventListener('message', (e) => { if (e.data !== 'late') return; const l = $('#late').attachShadow({ mode: 'closed' }); l.innerHTML = '<button id="lb">나중</button>'; const b = l.firstChild; b.onclick = () => { b.textContent = '눌림'; }; });
+</script></body></html>`;
+const root = `document.querySelector('#plug')?.contentDocument?.querySelector('#host')?.shadowRoot`;
+const inRoot = (sel) => `${root}?.querySelector(${JSON.stringify(sel)})`;
+const pushAt = async (x, y) => { for (const type of ['mousePressed', 'mouseReleased']) await tab.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 }); };
+const tapAt = async (expr) => { const p = await evalOn(`(() => { const r = ${expr}.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`); await pushAt(p.x, p.y); };
+const openShade = () => mirror.evaluate(`(() => { document.getElementById('plug')?.remove(); const f = document.createElement('iframe'); f.id = 'plug'; f.setAttribute('sandbox', 'allow-scripts allow-modals'); f.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;border:0;z-index:1000'; f.srcdoc = ${JSON.stringify(SHADE)}; document.body.append(f); return 1; })()`);
+
+test('그림자 DOM으로 만든 플러그인 창도 폰에 보이고, 누르기·글 넣기·스크롤이 닿음', async () => {
+  await openShade();
+  await waitFor(`${inRoot('#n')}?.textContent === '0'`);
+  assert.equal(await evalOn(`getComputedStyle(${inRoot('.box')}).backgroundColor`), 'rgb(1, 2, 3)'); // 그림자 안의 모양도 먹는다
+  await waitFor(`!document.querySelector('#plug').contentDocument.querySelector('#boot')`); // 처음 화면만 남아 있지 않는다
+  await tapAt(inRoot('#go path')); // 폭이 0인 아이콘 선
+  await waitFor(`${inRoot('#n')}.textContent === '1'`);
+  await tapAt(inRoot('#in'));
+  await tab.send('Input.insertText', { text: '음악' });
+  await waitFor(`${inRoot('#out')}.textContent === '받음:음악'`);
+  assert.equal(await evalOn(`${inRoot('#in')}.value`), '음악');
+  await evalOn(`(() => { const s = ${inRoot('#sc')}; s.dispatchEvent(new Event('touchmove', { bubbles: true, composed: true })); s.scrollTop = 200; return 1; })()`);
+  await waitFor(`${inRoot('#top')}.textContent === '내려감'`);
+  await waitFor(`(() => { const c = ${inRoot('#cv')}; const g = c?.getContext?.('2d'); return !!g && g.getImageData(5, 5, 1, 1).data[3] > 0; })()`); // 그림자 안의 캔버스
+});
+
+test('나중에 붙인 그림자(closed)도 보이고 눌리며, 폰을 새로 열어도 그대로임', async () => {
+  await mirror.evaluate(`document.getElementById('plug').contentWindow.postMessage('late', '*'); 1`);
+  const lb = `${inRoot('#late')}?.shadowRoot?.querySelector('#lb')`;
+  await waitFor(`${lb}?.textContent === '나중'`);
+  await tapAt(lb);
+  await waitFor(`${lb}.textContent === '눌림'`);
+  await tab.send('Page.reload');
+  await waitFor(`${lb}?.textContent === '눌림'`);
+  assert.equal(await evalOn(`${inRoot('#n')}.textContent`), '1');
+});
+
+test('showModal 대화 상자와 popover가 폰에서도 맨 위에 뜸', async () => {
+  await tapAt(inRoot('#dlg'));
+  await waitFor(`${inRoot('#d')}.matches(':modal')`);
+  await tapAt(inRoot('#dx'));
+  await waitFor(`${inRoot('#dn')}.textContent === '1'`);
+  await tab.send('Page.reload');
+  await waitFor(`${inRoot('#d')}?.matches(':modal') === true`); // 새로 열어도 떠 있다
+  await evalOn(`Parlor.back()`);
+  await waitFor(`!${inRoot('#d')}.open`);
+  await tapAt(inRoot('#pop'));
+  await waitFor(`${inRoot('#p')}.matches(':popover-open')`);
+  await tapAt(inRoot('#pop'));
+  await waitFor(`!${inRoot('#p')}.matches(':popover-open')`);
+});
+
+test('뒤로 가기: 플러그인 창을 한 겹씩 닫고, 스스로 닫지 않는 창은 숨기며, 다시 열 수 있음', async () => {
+  const seen = `document.querySelector('#plug').getClientRects().length > 0`;
+  await tapAt(inRoot('#dlg'));
+  await waitFor(`${inRoot('#d')}.matches(':modal')`);
+  assert.equal(await evalOn(`Parlor.back()`), true); // 앱이 뒤로 가지 않는다
+  await waitFor(`!${inRoot('#d')}.open`);
+  await nap(300);
+  assert.equal(await evalOn(seen), true); // 대화 상자만 닫히고 창은 남는다
+  assert.equal(await evalOn(`Parlor.back()`), true);
+  await waitFor(`!(${seen})`);
+  await mirror.evaluate(`document.getElementById('plug').style.display = 'block'; 1`); // 리스의 showContainer처럼
+  await waitFor(seen);
+  await tapAt(inRoot('#go'));
+  await waitFor(`${inRoot('#n')}.textContent === '2'`);
+  // 멈춘 플러그인도 잇달아 누르면 묻지 않고 숨긴다
+  await mirror.evaluate(`document.getElementById('plug').srcdoc = '<body><button>멈춤</button><script>addEventListener("keydown", () => { const t = Date.now() + 2500; while (Date.now() < t); })<\\/script>'; 1`);
+  await waitFor(`document.querySelector('#plug').contentDocument?.querySelector('button')?.textContent === '멈춤'`);
+  for (let i = 0; i < 3; i++) await evalOn(`Parlor.back()`);
+  await waitFor(`!(${seen})`, 1900);
+  await mirror.evaluate(`document.getElementById('plug').remove(); 1`);
+  await waitFor(`!document.querySelector('#plug')`);
+});
+
+test('뒤로 가기: 리스의 대화 상자는 Escape로 닫고, 닫히지 않으면 붙들지 않음', async () => {
+  const put = (attr) => mirror.evaluate(`document.body.insertAdjacentHTML('beforeend', '<div id="al" ${attr} style="position:fixed;inset:0;z-index:50">알림</div>'); 1`);
+  await mirror.evaluate(`window.escs = 0; addEventListener('keydown', window.onEsc = (e) => { if (e.key !== 'Escape') return; escs++; if (window.quits) document.getElementById('al')?.remove(); }); window.quits = true; 1`);
+  for (const attr of ['role="dialog"', 'class="z-1100"']) {
+    await put(attr);
+    await waitFor(`!!document.querySelector('#al')`);
+    assert.equal(await evalOn(`Parlor.back()`), true);
+    await waitFor(`!document.querySelector('#al')`);
+  }
+  await mirror.evaluate(`window.quits = false; 1`);
+  await put('role="dialog"');
+  await waitFor(`!!document.querySelector('#al')`);
+  assert.equal(await evalOn(`Parlor.back()`), true);
+  assert.equal(await evalOn(`Parlor.back()`), false); // 두 번째에는 앱이 뒤로 간다
+  await mirror.evaluate(`document.getElementById('al').remove(); removeEventListener('keydown', onEsc); 1`);
+  await waitFor(`!document.querySelector('#al')`);
+});
+
+test('말 안에 떠 있는 단추와 창은 말풍선이 아니라 화면을 기준으로 자리를 잡음', async () => {
+  const long = '<p style="margin:0;height:1500px">긴 말</p>';
+  await mirror.evaluate(`document.body.insertAdjacentHTML('beforeend', ${JSON.stringify(`<div id="scr" class="default-chat-screen" style="position:fixed;left:0;top:0;width:360px;height:500px;overflow:auto;background:#fff"><div class="chat-message-container" id="m1">${long}</div><div class="chat-message-container" id="m2">${long}<details><summary id="fb" style="position:fixed;right:10px;bottom:20px;width:50px;height:50px">설정</summary><div id="fw" style="position:fixed;top:10px;left:20px;width:200px;height:100px">설정창</div></details></div></div>`)}); 1`);
+  await waitFor(`!!document.querySelector('#fb')`);
+  const at = (sel) => evalOn(`(() => { const r = document.querySelector('${sel}').getBoundingClientRect(); return [r.left, r.top].map(Math.round).join(); })()`);
+  const want = await evalOn(`[document.documentElement.clientWidth - 60, innerHeight - 70].join()`);
+  await waitFor(`document.querySelector('#m2').hasAttribute('data-free')`);
+  assert.equal(await at('#fb'), want);
+  await evalOn(`document.querySelector('#scr').scrollTop = 1600; 1`);
+  await nap(200);
+  assert.equal(await at('#fb'), want); // 스크롤해도 화면에 붙어 있다
+  await tap('#fb');
+  await waitFor(`document.querySelector('#fb').parentNode.open`);
+  assert.equal(await at('#fw'), '20,10');
+  assert.equal(await evalOn(`document.querySelector('#m1').hasAttribute('data-free')`), false); // 보통 말은 그대로 미뤄 그린다
+  // 답변 중에 나중에 생긴 것도
+  await mirror.evaluate(`document.getElementById('m1').insertAdjacentHTML('beforeend', '<b id="fl" style="position:fixed;left:7px;top:9px">새</b>'); 1`);
+  await waitFor(`document.querySelector('#m1').hasAttribute('data-free')`);
+  assert.equal(await at('#fl'), '7,9');
+  await mirror.evaluate(`document.getElementById('scr').remove(); 1`);
+  await waitFor(`!document.querySelector('#scr')`);
+});
+
+test('PC 단축키: 리스가 쓰는 것은 리스로 가고 브라우저의 원래 동작을 막으며, 안 쓰는 것은 그대로 둠', async () => {
+  const key = async (key, code, vk, modifiers = 0) => {
+    await evalOn(`window.KP = null; addEventListener('keydown', (e) => { KP = e.defaultPrevented; }, { once: true }); 1`);
+    await tab.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key, code, windowsVirtualKeyCode: vk, modifiers });
+    await tab.send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: vk, modifiers });
+    return evalOn('KP');
+  };
+  // 리스처럼: 주된 글쇠는 이 화면이 도는 컴퓨터로 정한다
+  await mirror.evaluate(`window.hot = []; addEventListener('keydown', window.onHot = (e) => { const mac = /mac/i.test(navigator.userAgentData?.platform || navigator.platform);
+    if (e.key === ' ' && !/^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName)) { document.getElementById('t').focus(); e.preventDefault(); }
+    if ((mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && 'sk'.includes(e.key)) { hot.push(e.key); e.preventDefault(); } }); 1`);
+  const hot = () => mirror.evaluate('hot.join("")');
+  const until = async (v) => { for (let i = 0; i < 60 && await hot() !== v; i++) await nap(50); assert.equal(await hot(), v); };
+  const other = process.platform === 'darwin' ? { platform: 'Windows', nav: 'Win32', mod: 2 } : { platform: 'macOS', nav: 'MacIntel', mod: 4 };
+  const mine = process.platform === 'darwin' ? 4 : 2;
+  const ua = await evalOn('navigator.userAgent');
+  for (const mod of [mine, other.mod]) { // 서버와 같은 운영체제의 PC, 그리고 다른 운영체제의 PC
+    if (mod !== mine) await tab.send('Emulation.setUserAgentOverride', { userAgent: ua, platform: other.nav, userAgentMetadata: { platform: other.platform, platformVersion: '10', architecture: 'x86', model: '', mobile: false } });
+    await evalOn(`localStorage.removeItem('parlor-keys')`);
+    await tab.send('Page.reload');
+    await waitFor(`!!document.querySelector('#t') && !!window.Parlor?.back`);
+    await waitFor(`document.readyState === 'complete'`);
+    await mirror.evaluate('hot.length = 0; document.activeElement?.blur?.(); 1');
+    assert.equal(await key('s', 'KeyS', 83, mod), true, '처음부터 페이지 저장이 뜨지 않는다');
+    await until('s');
+    await key('k', 'KeyK', 75, mod); // 사용자가 리스에서 정한 단축키: 한 번 눌러 보고 배운다
+    await until('sk');
+    await waitFor(`/k/.test(localStorage.getItem('parlor-keys'))`);
+    assert.equal(await key('k', 'KeyK', 75, mod), true);
+    await until('skk');
+    assert.equal(await key('ㄴ', 'KeyS', 83, mod), true); // 한글 자판
+    await until('skks');
+    for (let i = 0; i < 2; i++) { assert.equal(await key('j', 'KeyJ', 74, mod), false); await nap(150); } // 리스가 안 쓰는 것
+    assert.equal(await key('c', 'KeyC', 67, mod), false); // 복사는 이 기기 것
+    assert.equal(await hot(), 'skks');
+  }
+  assert.equal(await key(' ', 'Space', 32), true); // 스페이스: 입력줄로
+  await waitFor(`document.activeElement?.id === 't'`);
+  assert.equal(await key(' ', 'Space', 32), false); // 글을 치는 중에는 띄어쓰기
+  await tab.send('Emulation.setUserAgentOverride', { userAgent: '' });
+  await mirror.evaluate(`removeEventListener('keydown', onHot); 1`);
+});

@@ -23,7 +23,7 @@ html[data-view] :is(input,textarea,select):focus-visible{outline:2px solid var(-
 
 /* UI와 상관없이 늘 */
 /* 화면 밖 말은 그리지 않다가 한가할 때 하나씩 그려 둔다(mirror.js의 warm). 그때 높이가 바뀌어도 읽던 자리가 밀리지 않으려면 overflow-anchor가 있어야 한다 */
-@supports (overflow-anchor:auto){.chat-message-container{content-visibility:auto;contain-intrinsic-size:auto 320px}.chat-message-container[data-warm]{content-visibility:visible}.default-chat-screen{overflow-anchor:auto!important}}
+@supports (overflow-anchor:auto){.chat-message-container{content-visibility:auto;contain-intrinsic-size:auto 320px}.chat-message-container:is([data-warm],[data-free]){content-visibility:visible}.default-chat-screen{overflow-anchor:auto!important}}
 /* 손가락으로 누르면 설명 풍선이 떠서 안 사라진다(미러는 서버에서 마우스로 누른다). 세 리스 모두 숨긴다 */
 @media (hover:none){[data-tippy-root]{display:none!important}}
 

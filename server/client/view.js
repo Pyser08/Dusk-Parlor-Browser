@@ -362,6 +362,8 @@
   const put = () => { if (!host.isConnected) html.append(host); };
   const old = P.UI.owns; P.UI.owns = (t) => t === host || old(t);
 
+  // 화면을 덮고 있는 플러그인 창
+  const lid = () => { const f = document.elementFromPoint(innerWidth / 2, innerHeight / 2); if (f?.localName !== 'iframe') return null; const r = f.getBoundingClientRect(); return r.width > innerWidth * 0.8 && r.height > innerHeight * 0.8 ? f : null; };
   // 설정 화면에서만 오른쪽 위에 나온다. 닫기(X)가 있으면 그 왼쪽, 없으면(리스바드의 설정 목록) 맨 윗줄 오른쪽 끝
   function gear() {
     put();
@@ -371,7 +373,7 @@
     const x = end?.width ? end : c && q('[data-settings-navigation] [data-settings-close]', c)?.getBoundingClientRect();
     // 닫기 단추를 감춘 UI 파일을 써도 이 단추는 나와야 한다
     const lost = c && !x?.width && ui() !== 'base' && ui() !== 'dusk';
-    const show = !!(x?.width || lost) && !!(list || lost && !q('.rs-setting-cont-4', c)) && $('veil').hidden;
+    const show = !!(x?.width || lost) && !!(list || lost && !q('.rs-setting-cont-4', c)) && $('veil').hidden && !lid();
     const g = $('gear');
     if (g.hidden === show) g.hidden = !show;
     if (!show) return;
@@ -470,7 +472,7 @@
     if (snap || !kind) { const k = findKind(); if (k !== kind) { kind = k; wear(); } }
     if (!snap) {
       const big = ops.filter((o) => (o.op === 'kids' || (o.op === 'attr' && !plain(o))) && !inText(o));
-      if (!big.length) return;
+      if (!big.length) { if (ops.some((o) => o.k === 'style' && P.node(o.i)?.localName === 'iframe')) gear(); return; } // 플러그인 창이 열리거나 닫혔다
       // 메시지 안만 바뀌었으면 그 메시지에만 이름표를 다시 붙인다
       const at = new Set(big.map((o) => { const n = P.node(o.op === 'kids' ? o.p : o.i); return n?.nodeType === 1 ? n.closest('.risu-chat[data-chat-index]') : null; }));
       if (any() && !at.has(null) && ![...at].some((m) => q('.risu-chat-menu, [role=menu]', m) || !m.hasAttribute('part'))) { for (const m of at) say(m); return; }
@@ -480,6 +482,24 @@
   const api = { get opt() { return opt; }, set(o) { opt = { ...opt, ...o, on: { ...opt.on, ...o.on } }; save(); wear(); paint(); trying(); }, paint, open, close, kind: () => kind };
   P.view = api;
   addEventListener('resize', gear);
-  // 안드로이드의 뒤로 가기: 우리 창이 떠 있으면 그것부터 닫는다
-  P.back = () => { if (!$('veil').hidden) { const up = box.querySelector('[data-do=main]'); up ? up.click() : close(); return true; } const m = q('[part=menu]'); if (m) { P.dismiss(); return true; } const w = q('.sidebar-dismiss-area'); if (w?.getBoundingClientRect().width) return P.tap(w); const x = q('.rs-setting-cont .lucide-circle-x')?.closest('button'); return x ? P.tap(x) : false; };
+  // 안드로이드의 뒤로 가기: 맨 위에 떠 있는 것부터 하나씩 닫는다. 닫을 것이 없으면 false(앱이 뒤로 간다)
+  let last = { n: null, at: 0, times: 0 };
+  P.back = () => {
+    if (!$('veil').hidden) { const up = box.querySelector('[data-do=main]'); up ? up.click() : close(); return true; }
+    // 플러그인 창: 창이 스스로 한 겹 닫게 하고, 안 닫히면 서버가 숨긴다. 잇달아 세 번 누르면 묻지 않고 숨긴다
+    const f = lid(), now = performance.now();
+    if (f?._i) {
+      last = { n: f, at: now, times: last.n === f && now - last.at < 1500 ? last.times + 1 : 1 };
+      P.post('event', { f: 'top', type: 'back', i: f._i, force: last.times > 2 });
+      return true;
+    }
+    const m = q('[part=menu]'); if (m) { P.dismiss(); return true; }
+    // 떠 있는 대화 상자는 Escape로 닫는다(.z-1100은 RisuAI와 PocketRisu의 알림 창). 그래도 남아 있는 것은 다시 묻지 않는다
+    const d = [...qa('[role=dialog],[role=alertdialog],dialog[open],.z-1100')].filter((n) => n !== last.n && n.getClientRects().length).pop();
+    const esc = () => { P.post('event', { f: 'top', type: 'key', i: 0, key: 'Escape' }); return true; };
+    if (d) { last = { n: d, at: now, times: 1 }; return esc(); }
+    if (q('.settings-workspace')?.getClientRects().length) return esc(); // 리스바드의 설정은 Escape로 한 단계씩 물러난다
+    const w = q('.sidebar-dismiss-area, [data-responsive-sidebar-host] .sidebar-dark-animation[role=button]'); if (w?.getBoundingClientRect().width) return P.tap(w);
+    const x = q('.rs-setting-cont .lucide-circle-x')?.closest('button'); return x ? P.tap(x) : false;
+  };
 })();

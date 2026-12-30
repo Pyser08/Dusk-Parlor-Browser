@@ -32,6 +32,43 @@
   const fix = (v) => (v.indexOf('blob:') < 0 ? v
     : v.replace(/blob:[^\s"'()<>]+/g, (u) => '/__parlor/blob?u=' + encodeURIComponent(u)));
   const isField = (n) => n.tagName === 'INPUT' || n.tagName === 'TEXTAREA' || n.tagName === 'SELECT';
+  // ── 그림자 DOM ── 플러그인이 attachShadow로 만든 화면은 문서를 훑어서는 보이지 않고, 변화·입력 신호도 그 안에서만 난다.
+  // 그래서 만드는 때를 알아 두고 그림자마다 따로 지켜본다. closed로 만든 것은 밖에서 찾을 수 없어 shades로 기억한다
+  const shades = new WeakMap(); // 요소 → 그 그림자
+  const roots = new Set();      // 지켜보는 그림자들(WeakRef)
+  const born = new Set();       // 아직 폰에 알리지 않은 그림자의 주인
+  const shadeOf = (n) => n.shadowRoot || shades.get(n) || null;
+  const up = (n) => n.parentNode || n.host || null; // 그림자 밖까지 올라간다
+  const within = (a, n) => { for (; n; n = up(n)) if (n === a) return true; return false; };
+  const deep = (e) => e.composedPath?.()[0] || e.target; // 그림자 안에서 난 신호의 진짜 요소
+  const active = (d = document) => { let a = d.activeElement; for (let s; a && (s = shadeOf(a))?.activeElement; ) a = s.activeElement; return a; };
+  const hitAt = (x, y) => { let h = document.elementFromPoint(x, y); for (let s, k; h && (s = shadeOf(h)) && (k = s.elementFromPoint(x, y)) && k !== h; ) h = k; return h; };
+  const WATCH = { subtree: true, childList: true, attributes: true, characterData: true, attributeOldValue: true, characterDataOldValue: true };
+  function watch(root) {
+    mo.observe(root, WATCH);
+    for (const [k, f] of heard) root.addEventListener(k, f, true);
+  }
+  const heard = []; // 문서와 그림자마다 걸 듣개들
+  function shade(n) {
+    const s = shadeOf(n);
+    if (s && !shades.has(n)) { shades.set(n, s); roots.add(new WeakRef(s)); watch(s); }
+    return s;
+  }
+  const attach = Element.prototype.attachShadow;
+  Element.prototype.attachShadow = function (o) {
+    const s = attach.call(this, o);
+    shades.set(this, s); roots.add(new WeakRef(s)); watch(s);
+    if (known(this)) { born.add(this); wake(); }
+    return s;
+  };
+
+  // ── 맨 위에 뜨는 것 ── showModal()로 띄운 대화 상자와 popover는 떠 있는지가 속성에 안 남아서 따로 알린다
+  const modals = new Map(); // 떠 있는 대화 상자 → 띄운 차례
+  let modalNo = 0;
+  const modalOf = (n) => { if (n.localName !== 'dialog' || !n.matches(':modal')) return 0; if (!modals.has(n)) modals.set(n, ++modalNo); return modals.get(n); };
+  const topModal = () => { for (const d of modals.keys()) if (!d.isConnected || !d.matches(':modal')) modals.delete(d); return [...modals.keys()].pop(); };
+  const popped = (n) => n.hasAttribute('popover') && n.matches(':popover-open');
+
   const SKIP_LINK = /modulepreload|preload|prefetch|manifest/i;
   const keep = (n) => n.nodeType === 1 || n.nodeType === 3 || n.nodeType === 8;
   // iframe 내용은 프레임별로 따로 미러하므로 원본 문서 주소(src/srcdoc)는 보내지 않는다.
@@ -41,6 +78,7 @@
 
   // 노드 하나를 글로 옮긴 모양. 폰의 build와 짝이다:
   //   글자 { v }, 요소 { n: 이름, a: [속성, 값, …], c: [자식…], ns }, 그 밖 { t: 8 }. 빈 것은 적지 않는다.
+  //   그림자가 있으면 s에 같은 모양으로 넣는다. m: 대화 상자가 떠 있는 차례, p: popover가 떠 있음
   //   i(번호)는 바로 앞 노드의 다음 번호면 적지 않는다. 그러면 같은 창을 다시 열 때 글이 똑같아져 압축하면 거의 남지 않는다.
   // 속성은 이름으로 읽는다. n.attributes를 훑으면 속성마다 객체가 생겨 두 배 느리고 메모리에도 계속 남는다.
   const HTML = 'http://www.w3.org/1999/xhtml';
@@ -57,6 +95,7 @@
       o.v = n.parentNode?.nodeName === 'STYLE' ? fix(n.data) : n.data;
       return o;
     }
+    if (n.nodeType === 11) { kidsIn(n, i, o); return o; } // 그림자
     if (n.nodeType !== 1) { o.t = 8; return o; }
     const tag = n.localName;
     // 스크립트는 폰으로 보내지 않는다(실행은 서버에서만).
@@ -76,6 +115,14 @@
       o.v = n.value;
       if (n.type === 'checkbox' || n.type === 'radio') o.k = n.checked;
     }
+    const m = modalOf(n), s = shade(n);
+    if (m) o.m = m;
+    if (popped(n)) o.p = 1;
+    if (s) o.s = pack(s);
+    kidsIn(n, i, o);
+    return o;
+  }
+  function kidsIn(n, i, o) {
     const kids = [];
     for (let c = n.firstChild; c; c = c.nextSibling) {
       if (!keep(c)) continue;
@@ -83,7 +130,6 @@
       kids.push(ids.get(c));
     }
     kidsOf.set(i, kids);
-    return o;
   }
 
   function unsend(n) {
@@ -91,6 +137,8 @@
     // 앱이 자식을 나중에 떼면 변화 기록에 안 잡히므로, 폰이 가진 자식 목록으로도 따라 내려간다(다른 곳에 살아 있으면 그대로 둠)
     const had = kidsOf.get(i) || [];
     if (i) { sent.delete(i); kidsOf.delete(i); }
+    const s = n.nodeType === 1 && shadeOf(n);
+    if (s) unsend(s);
     for (let c = n.firstChild; c; c = c.nextSibling) unsend(c);
     for (const k of had) { const c = at(k); if (c && sent.has(k) && !c.isConnected) unsend(c); }
     if (i) byId.delete(i); // 남겨 두면 창을 여닫을 때마다 끝없이 쌓인다
@@ -99,13 +147,14 @@
   // 리수는 답변이 한 토막 올 때마다 메시지 HTML을 통째로 갈아 끼운다. 그대로 보내면 같은 글을 매번 다시
   // 보내고 폰도 매번 새로 그린다. 그래서 빠진 노드와 새 노드를 짝지어 id를 물려주고 달라진 곳만 보낸다.
   // 자기 상태가 있는 요소(입력칸·캔버스·iframe·소리 등)와 폰에 보내지 않는 요소는 짝짓지 않는다.
-  const NO_MORPH = /^(script|noscript|base|link|style|iframe|canvas|video|audio|input|textarea|select|option|object|embed)$/i;
+  const NO_MORPH = /^(script|noscript|base|link|style|iframe|canvas|video|audio|input|textarea|select|option|object|embed|dialog)$/i;
   function morph(old, n, ops) {
     const i = known(old);
     if (!i || known(n) || old.isConnected || skipped.has(old) || old.nodeType !== n.nodeType) return 0;
     if (n.nodeType === 1) {
       if (old.localName !== n.localName || old.namespaceURI !== n.namespaceURI || NO_MORPH.test(n.localName)) return 0;
       if (n.localName.includes('-') || old.isContentEditable || n.isContentEditable) return 0;
+      if (shadeOf(old) || shadeOf(n) || n.hasAttribute('popover')) return 0;
     }
     ids.delete(old);
     ids.set(n, i);
@@ -162,6 +211,7 @@
   let pressed = 0;
   const redo = () => buf.some((r) => [...r.removedNodes].some((n) => n.nodeType === 1)) && buf.some((r) => r.addedNodes.length);
   for (const k of ['pointerdown', 'click', 'keydown']) window.addEventListener(k, () => { quick = 2; pressed = performance.now(); }, true);
+  const wake = () => { if (!flushTimer) { firstRec = lastRec = performance.now(); flushTimer = setTimeout(tick, 10); } };
   const mo = new MutationObserver((recs) => {
     lastRec = performance.now();
     if (!buf.length) firstRec = lastRec;
@@ -191,13 +241,14 @@
     const recs = buf.concat(mo.takeRecords());
     clearTimeout(flushTimer);
     flushTimer = 0;
-    if (!recs.length) return;
+    if (!recs.length && !born.size) return;
     buf = [];
     flushed = performance.now();
     const ops = [];
     const seen = new Set(); // 한 번에 모인 같은 속성·글자 변화는 마지막 값만
     const dirty = new Set();
     const removed = new Set();
+    const shown = []; // 새로 띄운 대화 상자
     const gone = new Map(); // 부모 → 빠진 노드들(순서대로)
     for (const r of recs) {
       const t = r.target;
@@ -219,6 +270,7 @@
         const v = t.getAttribute(r.attributeName);
         if (v === r.oldValue) continue; // 바뀌었다가 되돌아옴
         ops.push({ op: 'attr', i: ti, k: r.attributeName, v: v == null ? null : fix(v) });
+        if (r.attributeName === 'open' && t.localName === 'dialog') { modals.delete(t); if (modalOf(t)) shown.push({ op: 'modal', i: ti, m: modals.get(t) }); }
       } else if (r.type === 'characterData') {
         if (seen.has(ti) || (t.parentNode && skipped.has(t.parentNode))) continue;
         seen.add(ti);
@@ -245,8 +297,11 @@
       kidsOf.set(pi, c.map((x) => x.r || x.i));
       ops.push({ op: 'kids', p: pi, c });
     }
+    // 이미 폰에 있는 요소에 나중에 붙은 그림자
+    for (const n of born) if (known(n) && n.isConnected && !known(shadeOf(n))) ops.push({ op: 'shade', i: known(n), s: ser(shadeOf(n)) });
+    born.clear();
     for (const n of removed) if (!n.isConnected) unsend(n);
-    emit(ops);
+    emit(ops.concat(shown));
   }
 
   // 복사: 서버 Chrome의 클립보드가 아니라 폰 클립보드로 보낸다.
@@ -280,7 +335,7 @@
   const exec = Document.prototype.execCommand;
   Document.prototype.execCommand = function (cmd, ...rest) {
     if (String(cmd).toLowerCase() === 'copy') {
-      const a = this.activeElement;
+      const a = active(this);
       emitClip(a && (a.tagName === 'TEXTAREA' || a.tagName === 'INPUT')
         ? a.value.slice(a.selectionStart ?? 0, a.selectionEnd ?? 0) : String(this.getSelection?.() || ''));
     }
@@ -367,6 +422,7 @@
   }
   const BRC = window.ImageBitmapRenderingContext?.prototype;
   if (BRC?.transferFromImageBitmap) { const f = BRC.transferFromImageBitmap; BRC.transferFromImageBitmap = function (...a) { mark(this.canvas); return f.apply(this, a); }; }
+  const shadows = () => { const l = []; for (const w of roots) { const r = w.deref(); if (!r) roots.delete(w); else if (r.isConnected) l.push(r); } return l; };
   const shrink = document.createElement('canvas');
   const encode = (c) => {
     const big = Math.max(c.width, c.height);
@@ -384,7 +440,7 @@
   };
   setInterval(() => {
     const now = performance.now();
-    for (const c of document.getElementsByTagName('canvas')) {
+    for (const c of [document, ...shadows()].flatMap((r) => [...r.querySelectorAll('canvas')])) {
       if (c === shrink) continue;
       const i = known(c);
       if (!i || !c.width || !c.height || !c.getClientRects().length) continue;
@@ -470,8 +526,13 @@
     }
   }
   const onVal = (e) => { if (e.target instanceof Element && isField(e.target)) queueVal(e.target); };
-  document.addEventListener('input', onVal, true);
-  document.addEventListener('change', onVal, true);
+  heard.push(['input', onVal], ['change', onVal]);
+  heard.push(['toggle', (e) => {
+    const n = e.target;
+    if (n.nodeType !== 1 || !n.hasAttribute('popover')) return;
+    flush();
+    if (known(n)) emit([{ op: 'pop', i: known(n), v: popped(n) }]);
+  }]);
 
   // 스크롤(리수의 자동 맨아래 스크롤 등)
   const scrolls = new Map();
@@ -533,22 +594,21 @@
     const i = o?.behavior === 'smooth' && known(this);
     if (i) try {
       flush();
-      for (let p = this.parentElement; p; p = p.parentElement) if (known(p) && (p.scrollHeight > p.clientHeight + 1 || p.scrollWidth > p.clientWidth + 1)) glide(p, {});
+      for (let p = up(this); p; p = up(p)) if (p.nodeType === 1 && known(p) && (p.scrollHeight > p.clientHeight + 1 || p.scrollWidth > p.clientWidth + 1)) glide(p, {});
       emit([{ op: 'into', i, b: o.block, l: o.inline }]);
     } catch {}
     return into.call(this, o);
   };
-  document.addEventListener('scrollend', (e) => {
+  heard.push(['scrollend', (e) => {
     const t = e.target === document ? document.scrollingElement : e.target, g = gliding.get(t);
     if (!g) return;
     gliding.delete(t);
     // 가다가 다른 데서 멈췄으면 그 자리를 알린다
     if (g.y != null && (Math.abs(t.scrollTop - g.y) > 1.5 || Math.abs(t.scrollLeft - g.x) > 1.5)) queueScroll(t);
-  }, true);
-  document.addEventListener('scroll', (e) => {
+  }], ['scroll', (e) => {
     const t = e.target === document ? document.scrollingElement : e.target;
     if (t && !glides(t)) queueScroll(t);
-  }, true);
+  }]);
   function queueScroll(t) {
     const i = known(t);
     if (!i) return;
@@ -588,7 +648,7 @@
     emit(ops);
   }
 
-  mo.observe(document, { subtree: true, childList: true, attributes: true, characterData: true, attributeOldValue: true, characterDataOldValue: true });
+  watch(document);
 
   // 폰의 터치는 아이콘 안쪽 SVG 조각(폭 0인 선 등)을 눌린 요소로 잡는다. 그런 조각은 크기가 없어
   // 누를 좌표를 못 구하므로 아이콘 전체(<svg>)를 기준으로 삼는다.
@@ -609,9 +669,31 @@
   // 여러 줄 칸의 Enter가 줄바꿈인지 '보내기'인지는 앱만 안다. 폰은 일단 줄을 바꿔 보여 주고,
   // 앱이 막았는지(보내기였는지)를 여기서 알려 주면 되돌리고 다음부터는 바꾸지 않는다.
   window.addEventListener('keydown', (e) => {
-    const t = e.target;
-    if (e.key !== 'Enter' || t?.tagName !== 'TEXTAREA') return;
+    const t = deep(e);
+    if (e.key !== 'Enter' || t?.tagName !== 'TEXTAREA' || e.ctrlKey || e.altKey || e.metaKey) return;
     setTimeout(() => { const i = known(t); if (i) emit([{ op: 'enter', i, h: e.shiftKey, p: e.defaultPrevented }]); });
+  }, true);
+
+  // 지어낸 Escape로는 브라우저가 대화 상자를 닫아 주지 않으므로 대신 닫는다
+  function quitTop() {
+    const d = topModal();
+    if (d) { if (d.requestClose) d.requestClose(); else if (d.dispatchEvent(new Event('cancel', { cancelable: true }))) d.close(); return; }
+    const p = [document, ...shadows()].flatMap((r) => [...r.querySelectorAll('[popover]:not([popover=manual])')]).filter(popped).pop();
+    p?.hidePopover();
+  }
+  // 지금 보이는 모습: 화면 곳곳의 맨 위 요소들
+  const looks = () => {
+    const l = [];
+    for (let a = 1; a < 8; a++) for (let b = 1; b < 6; b++) {
+      const h = hitAt(innerWidth * b / 6, innerHeight * a / 8), r = h?.getBoundingClientRect();
+      l.push(h ? [h.localName, h.id, h.getAttribute('class'), r.left | 0, r.top | 0, r.width | 0, r.height | 0].join() : '');
+    }
+    return l.join('|');
+  };
+  let focusTill = 0;
+  document.addEventListener('focusin', () => {
+    if (performance.now() > focusTill) return;
+    setTimeout(() => { const a = active(); if (!a || !(isField(a) || a.isContentEditable)) return; flush(); if (known(a)) emit([{ op: 'focus', i: known(a) }]); });
   }, true);
 
   window.__parlor = {
@@ -663,16 +745,16 @@
       if (n === orig && Number.isFinite(fx) && Number.isFinite(fy)) {
         const px = r.left + fx * r.width;
         const py = r.top + fy * r.height;
-        const h = document.elementFromPoint(px, py);
-        if (h && (h === n || n.contains(h))) return { x: px, y: py };
+        const h = hitAt(px, py);
+        if (h && within(n, h)) return { x: px, y: py };
       }
       const x = r.left + r.width / 2;
       const y = r.top + r.height / 2;
-      const hit = document.elementFromPoint(x, y);
+      const hit = hitAt(x, y);
       // 플러그인 창(iframe)에 가려져 있으면 누르지 않는다. 폰에서 창 안을 누른 것이 잘못 와도
       // 아래 화면 버튼이 눌리지 않게(iPad 크롬에서 창이 겹겹이 열리던 문제).
-      if (hit && hit.tagName === 'IFRAME' && hit !== n && !n.contains(hit)) return { covered: true };
-      if (!hit || !(hit === n || n.contains(hit))) return null;
+      if (hit && hit.tagName === 'IFRAME' && !within(n, hit)) return { covered: true };
+      if (!hit || !within(n, hit)) return null;
       return { x, y };
     },
     // 요소 안의 비율 자리를 화면 좌표로(끌기용: 가려졌는지 보지 않고 스크롤도 하지 않는다)
@@ -716,10 +798,11 @@
     // 플러그인 iframe(별도 프로세스) 안의 키 입력. 헤드리스 Chrome에서 실제 키 이벤트를 OOPIF로
     // 보내면 그 뒤 마우스 입력이 iframe에 닿지 않는 문제가 있어(DESIGN-frames.md) 이벤트를 직접 만든다.
     key(i, k) {
-      const n = (i && node(i)) || document.activeElement || document.body;
-      n.focus?.();
+      const n = (i && node(i)) || active() || document.body;
+      // 폰에서 아무 칸에도 있지 않으면 여기서도 칸에서 나온다. 리스는 글을 치는 중인지를 그것으로 안다
+      if (n === document.body || n === document.documentElement) active()?.blur?.(); else n.focus?.();
       caret(n, k.s, k.e);
-      const init = { key: k.key, code: k.key, bubbles: true, cancelable: true, composed: true,
+      const init = { key: k.key, code: k.code || k.key, bubbles: true, cancelable: true, composed: true,
         shiftKey: !!k.shift, ctrlKey: !!k.ctrl, altKey: !!k.alt, metaKey: !!k.meta };
       const go = n.dispatchEvent(new KeyboardEvent('keydown', init));
       if (go && k.key === 'Enter' && !k.ctrl && !k.alt && !k.meta) {
@@ -730,7 +813,29 @@
         } else if (n.tagName === 'BUTTON') n.click();
       }
       n.dispatchEvent(new KeyboardEvent('keyup', init));
+      if (go && k.key === 'Escape') quitTop();
+      return !go;
     },
+    // 단축키: 앱이 가져갔는지(p)를 폰에 알려, 폰의 브라우저가 스스로 하는 일(Ctrl+S는 페이지 저장)을 막을지 배우게 한다.
+    // 단축키로 옮겨 간 칸(입력줄 등)도 알려 준다. 리스는 단축키의 주된 글쇠(맥은 ⌘, 그 밖은 Ctrl)를 이 Chrome이 도는 컴퓨터로 정하므로,
+    // 누른 기기와 다르면 바꿔서도 눌러 본다
+    hot(i, k) {
+      focusTill = performance.now() + 700;
+      let p = this.key(i, k);
+      if (!p && k.ctrl !== k.meta && k.mac !== /mac/i.test(navigator.userAgentData?.platform || navigator.platform)) p = this.key(i, { ...k, ctrl: k.meta, meta: k.ctrl });
+      emit([{ op: 'hot', h: String(k.h || ''), p }]);
+    },
+    // 뒤로 가기: 플러그인 창에 Escape를 주고, 눈에 보이는 것이 바뀌었는지(한 겹 닫혔는지)를 돌려준다
+    async back() {
+      flush();
+      const was = looks();
+      this.key(0, { key: 'Escape' });
+      await new Promise((r) => setTimeout(r, 160));
+      return looks() !== was;
+    },
+    /** 플러그인 창(iframe)을 숨긴다. 플러그인이 hideContainer를 부른 것과 같아서 다시 열면 그대로 열린다 */
+    shut(i) { const f = node(i); if (f) f.style.setProperty('display', 'none', f.style.getPropertyPriority('display')); return !!f; },
+    seen: (i) => !!node(i)?.getClientRects().length,
     // 떠 있는 메뉴만 닫는다. 진짜로 누르면 그 자리의 단추까지 눌리므로, 메뉴가 기다리는 '바깥 누름' 신호만 준다
     dismiss() {
       const at = document.querySelector('.default-chat-screen') || document.body;

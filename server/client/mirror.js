@@ -57,7 +57,7 @@
   const gliding = new Map();     // 폰이 부드럽게 움직이는 중인 요소 → 그 명령
   const pushed = (win) => {
     const on = (k, f) => win.addEventListener(k, f, { capture: true, passive: true });
-    const at = (e) => { hand = performance.now(); under = e.target?.nodeType === 1 ? e.target : null; };
+    const at = (e) => { hand = performance.now(); const t = deep(e); under = t?.nodeType === 1 ? t : null; };
     const push = (e) => { at(e); gliding.clear(); };
     on('touchmove', push);
     on('wheel', push);
@@ -69,6 +69,40 @@
   const hooks = { scaled: false, after: null, paged: false };
 
   const drag = { on: false, suppress: false };
+  let roof = null; // 맨 위 화면에 떠 있는 대화 상자
+
+  // ── 그림자 DOM ── 그림자 안에서 난 신호는 밖에서 받으면 e.target이 그림자의 주인으로 바뀌어 있다
+  const deep = (e) => e.composedPath()[0] || e.target;
+  const up = (n) => n.parentNode || n.host || null;
+  const holds = (a, n) => { for (; n; n = up(n)) if (n === a) return true; return false; };
+  const active = (d) => { let a = d.activeElement; for (let k; (k = a?.shadowRoot?.activeElement); ) a = k; return a; };
+  const hitAt = (d, x, y) => { let h = d.elementFromPoint(x, y); for (let k; (k = h?.shadowRoot?.elementFromPoint(x, y)) && k !== h; ) h = k; return h; };
+
+  // ── 단축키 ── 리스의 단축키(Ctrl+S 등)는 서버가 실행하는데, 폰의 브라우저도 같은 글쇠로 제 일(페이지 저장)을 한다.
+  // 막을지는 누른 그 순간에 정해야 하므로, 앱이 가져가는 글쇠를 배워 둔다. 리스가 기본으로 쓰는 것은 처음부터 안다.
+  // 수는 0~3: 앱이 가져가면 3, 안 가져가면 하나씩 줄고 0이면 브라우저에 맡긴다
+  const Keys = (() => {
+    const MINE = 'CAr CAf CAt CAd CAe CAc Cs Ch Cp Ce Cm C. C[ C] C` Cq Cl Cu Cg Co CAenter'.split(' ');
+    const mac = /mac|iphone|ipad/i.test(navigator.userAgentData?.platform || navigator.platform || '');
+    let at = {};
+    try { at = JSON.parse(localStorage.getItem('parlor-keys')) || {}; } catch {}
+    // 이름은 주된 글쇠(맥은 ⌘, 그 밖은 Ctrl)를 C로, 다른 쪽을 M으로 적는다
+    // 한글 자판이나 맥의 Option 때문에 다른 글자가 나와도 그 자리의 영문 글자로 본다
+    const letter = (e) => ((e.ctrlKey || e.metaKey || e.altKey) && /^Key[A-Z]$/.test(e.code) && !/^[a-z]$/i.test(e.key) ? e.code.slice(-1).toLowerCase() : e.key);
+    const name = (e) => { const [c, m] = mac ? [e.metaKey, e.ctrlKey] : [e.ctrlKey, e.metaKey]; return (c ? 'C' : '') + (m ? 'M' : '') + (e.altKey ? 'A' : '') + (e.shiftKey ? 'S' : '') + letter(e).toLowerCase(); };
+    return {
+      name, letter, mac,
+      takes: (h) => (at[h] ?? (h === ' ' || MINE.includes(h) ? 3 : 0)) > 0,
+      learn(h, p) {
+        const v = p ? 3 : Math.max(0, (at[h] ?? (MINE.includes(h) ? 3 : 0)) - 1);
+        if (h === ' ' || v === (at[h] ?? 0)) return;
+        at[h] = v;
+        try { localStorage.setItem('parlor-keys', JSON.stringify(at)); } catch {}
+      },
+      // 복사·붙여넣기·되돌리기·새로고침·찾기·크기 바꾸기는 이 기기의 브라우저가 하던 대로 둔다
+      own: (e, h) => /^C?M?S?([cvxzyarf+=0-]|insert)$/.test(h) && (e.ctrlKey || e.metaKey) && !e.altKey,
+    };
+  })();
 
   // ── 미러 안내 화면: 서버에서만 일어나는 일(파일 창·다운로드·복사)을 폰에서 이어 받는다 ──
   // 미러된 DOM이 통째로 바뀌어도 살아남도록 Shadow DOM 호스트를 매번 다시 붙인다.
@@ -100,7 +134,8 @@
       #list{max-height:35vh;overflow:auto;display:flex;flex-direction:column;padding-top:env(safe-area-inset-top)}
     </style><div id="list"></div><div id="off" role="status" hidden>다시 잇는 중</div>`;
     const list = root.getElementById('list');
-    const ensure = () => { if (!host.isConnected) document.documentElement.appendChild(host); };
+    // 대화 상자(showModal)가 떠 있으면 그 밖은 눌리지 않으므로, 그동안은 맨 위 대화 상자 안에 둔다
+    const ensure = () => { const at = roof?.isConnected ? roof : document.documentElement; if (host.parentNode !== at) at.appendChild(host); };
     const box = (html, id) => {
       ensure();
       if (id) root.getElementById(id)?.remove();
@@ -545,13 +580,17 @@
     };
     const putAttr = (n, k, v) => {
       jot(n, k, v);
-      if (v == null) { Pics.off(n, k); n.removeAttribute(k); }
+      if (v == null) {
+        Pics.off(n, k);
+        if (k === 'open' && n.localName === 'dialog') try { n.close(); } catch {} // 속성만 떼면 뒤가 눌리지 않는 채로 남는다
+        n.removeAttribute(k);
+      } else if (k === 'popover') n.setAttribute(k, 'manual'); // 여닫는 것은 서버를 따른다
       else try { if (!Pics.put(n, k, v)) n.setAttribute(k, v); } catch {}
     };
     const putText = (n, v) => { n._o = { ...n._o, v, x: undefined }; n.data = v; };
     const textIn = (o) => (o.x ? Texts.get(o.x) : o.v);
     const putAttrs = (el, a) => {
-      for (let q = 0; q < (a?.length || 0); q += 2) if (safeAttr(el, a[q])) try { if (!Pics.put(el, a[q], a[q + 1])) el.setAttribute(a[q], a[q + 1]); } catch {}
+      for (let q = 0; q < (a?.length || 0); q += 2) if (safeAttr(el, a[q])) try { if (!Pics.put(el, a[q], a[q + 1])) el.setAttribute(a[q], a[q] === 'popover' ? 'manual' : a[q + 1]); } catch {}
     };
     const setAttrs = (el, a) => {
       for (const k of el.getAttributeNames()) el.removeAttribute(k);
@@ -573,7 +612,7 @@
       if (n.type === 'file') return; // 파일 칸의 값은 브라우저가 못 바꾸게 막는다
       if (n.type === 'checkbox' || n.type === 'radio') { n.checked = !!o.k; return; }
       if (n.value === o.v) return;
-      if (n === document.activeElement && (composing || (posted.get(n) || []).includes(o.v))) return;
+      if (n === active(document) && (composing || (posted.get(n) || []).includes(o.v))) return;
       n.value = o.v;
       n._o = { ...n._o, v: o.v, c: null };
     }
@@ -592,6 +631,8 @@
           putAttrs(n, o.a);
           if (n.localName === 'iframe') prepFrame(n);
         }
+        if (o.s) { shade(el ? n : null, o.s); o.s = 1; } // 1: 그림자가 있다는 표시만 남긴다
+        if (el) lift(n, o);
         // 만들 수 없는 요소여도 자식은 훑어야 뒤의 번호가 맞는다
         if (o.c) for (const c of o.c) { const k = make(c); if (el) n.appendChild(k); }
         n._o = o;
@@ -602,6 +643,45 @@
       if (tmp) { n._g = tmp; tmp.made++; } else { reg(i, n); o.c = null; }
       return n;
     }
+
+    /** 그림자를 만들어 채운다. el이 없어도 뒤의 번호가 맞게 훑는다 */
+    function shade(el, o) {
+      let s = el?.shadowRoot;
+      if (el && !s) try { s = el.attachShadow({ mode: 'open' }); for (const [k, f] of inner) s.addEventListener(k, f, true); } catch {}
+      const i = num(o), kids = (o.c || []).map(make);
+      if (!s) return;
+      s._o = { t: 11 };
+      s._b = era;
+      reg(i, s);
+      s.replaceChildren(...kids);
+    }
+    const inner = []; // 그림자 안에서만 나는 신호(스크롤, change, submit)를 받을 듣개들. wire()가 채운다
+
+    // 떠 있는 대화 상자(showModal)와 popover는 문서에 붙은 뒤에야 띄울 수 있고, 자리를 옮기면 풀린다 → 변화를 다 넣은 뒤 맞춘다
+    const modals = new Map(), pops = new Set(); // 대화 상자 → 띄운 차례
+    const lift = (n, o) => { if (o.m) modals.set(n, o.m); if (o.p) pops.add(n); };
+    const isOn = (n, k) => { try { return n.matches(k); } catch { return true; } };
+    function raise() {
+      if (!modals.size && !pops.size && !(key === 'top' && roof)) return;
+      let again = false;
+      for (const n of modals.keys()) if (!n.isConnected || !n.hasAttribute('open')) modals.delete(n);
+      const all = [...modals].sort((a, b) => a[1] - b[1]).map((x) => x[0]);
+      for (const n of all) {
+        if (!again && isOn(n, ':modal')) continue;
+        again = true;
+        try {
+          if (isOn(n, ':modal')) n.close();
+          n.removeAttribute('open');
+          n.showModal();
+          const a = active(document);
+          if (a && editable(a) && matchMedia('(pointer:coarse)').matches) a.blur(); // 자판이 저절로 올라오지 않게
+        } catch { n.setAttribute('open', ''); }
+        if (!n._x) { n._x = 1; n.addEventListener('cancel', (e) => { if (e.target !== n) return; e.preventDefault(); escape(); }); } // 닫는 것은 서버가 정한다
+      }
+      for (const n of pops) { if (!n.isConnected) pops.delete(n); else if (!isOn(n, ':popover-open')) try { n.showPopover(); } catch {} }
+      if (key === 'top') { roof = all.at(-1) || null; UI.ensure(); }
+    }
+    const escape = () => post('event', { f: key, type: 'key', i: 0, key: 'Escape' });
 
     function setKids(p, arr) {
       const want = new Set(arr);
@@ -616,6 +696,7 @@
     function applySnap(op) {
       if (key === 'top') UI.revive(false);
       nodes.clear();
+      modals.clear(); pops.clear();
       quit();
       const html = document.documentElement;
       last = -1;
@@ -627,6 +708,7 @@
         const el = document[c.n];
         reg(num(c), el);
         setAttrs(el, c.a);
+        if (c.s) { shade(el, c.s); c.s = 1; }
         el._o = c;
         const arr = (c.c || []).map(make);
         c.c = null;
@@ -667,8 +749,13 @@
         setKids(p, arr);
         return;
       }
+      if (op.op === 'hot') return Keys.learn(op.h, op.p);
       const n = nodes.get(op.i);
       if (!n) return;
+      if (op.op === 'shade') { if (win) win.odd = true; last = -1; shade(n, op.s); n._o = { ...n._o, s: 1 }; return; }
+      if (op.op === 'modal') { modals.set(n, op.m); return; }
+      if (op.op === 'pop') { if (op.v) pops.add(n); else { pops.delete(n); try { n.hidePopover(); } catch {} } return; }
+      if (op.op === 'focus') { if (n !== active(document)) n.focus(); return; }
       if ((op.op === 'text' || op.op === 'more' || op.op === 'attr') && inEditing(n)) { staleEdit = true; return; }
       if (op.op === 'attr') {
         if (n.nodeType !== 1 || !safeAttr(n, op.k)) return;
@@ -753,6 +840,46 @@
     // 그러면 밀 때 그 자리에서 그리느라 멈칫하지 않고, 스크롤 막대와 자리도 맞는다
     const warmed = new WeakSet();
     const idle = (f) => (window.requestIdleCallback ? requestIdleCallback(f, { timeout: 1500 }) : setTimeout(f, 60));
+    // 그렇게 미뤄 그리는 말(content-visibility)은 스스로 하나의 틀이 되어, 안에 있는 position:fixed가 화면이 아니라 그 말에 붙고
+    // 밖으로 나온 것은 잘린다. 봇이 띄우는 단추와 설정창이 그렇다 → 그런 것이 든 말은 미루지 않는다(data-free)
+    const free = (n) => {
+      let on = n.scrollHeight > n.clientHeight + 1 || n.scrollWidth > n.clientWidth + 1;
+      if (!on) for (const c of n.getElementsByTagName('*')) if (document.defaultView.getComputedStyle(c).position === 'fixed') { on = true; break; }
+      if (on !== n.hasAttribute('data-free')) n.toggleAttribute('data-free', on);
+    };
+    // 상태창이 무거운 말은 살피는 데도 오래 걸린다(요소 3천 개면 느린 폰에서 60ms). 답변이 써지는 동안 버벅이지 않게 걸린 시간의 20배를 쉰다
+    const rest = new WeakMap(), resting = new WeakSet();
+    let eyeing = 0, eyes = null; // 다음 그림 전에 볼 말들. null이면 화면 가까이에 있는 말 모두
+    const eye = (some) => {
+      if (key !== 'top') return;
+      if (!eyeing) { eyes = some || null; eyeing = requestAnimationFrame(look2); } else if (!some) eyes = null; else if (eyes) for (const n of some) eyes.add(n);
+    };
+    function look2() {
+      eyeing = 0;
+      const l = eyes || [...document.querySelectorAll('.default-chat-screen .chat-message-container')].filter((n) => { const r = n.getBoundingClientRect(); return n.hasAttribute('data-free') || (r.bottom > -innerHeight && r.top < innerHeight * 2); });
+      eyes = null;
+      for (const n of l) {
+        if (!n.isConnected) continue;
+        const t = performance.now(), wait = (rest.get(n) || 0) - t;
+        if (wait > 0) { if (!resting.has(n)) { resting.add(n); setTimeout(() => { resting.delete(n); eye(new Set([n])); }, wait); } continue; }
+        free(n);
+        rest.set(n, performance.now() + (performance.now() - t) * 20);
+      }
+    }
+    // 바뀐 데가 든 말만 다시 본다. 모양 글이 바뀌었으면 다 본다
+    function peek(ops) {
+      if (key !== 'top') return;
+      const some = new Set();
+      for (const o of ops) {
+        if (o.op === 'snap') return eye();
+        const n = /^(kids|attr|val|text|shade)$/.test(o.op) && nodes.get(o.op === 'kids' ? o.p : o.i), e = n && (n.nodeType === 1 ? n : n.parentElement);
+        if (!e) continue;
+        if (e.localName === 'style' || (o.c && e.querySelector('style')) || (o.op === 'attr' && !e.closest('.chat-message-container') && e.querySelector('.chat-message-container'))) return eye();
+        const m = e.closest('.chat-message-container');
+        if (m) { if (o.op !== 'text') some.add(m); } else if (o.op === 'kids' && (e.matches('.default-chat-screen') || e.querySelector('.chat-message-container'))) return eye();
+      }
+      if (some.size) eye(some);
+    }
     let warming = false, many = 1; // many: 한 번에 그릴 수. 폰이 빠르면 늘린다
     const warm = () => { if (!warming && key === 'top' && document.querySelector('.chat-message-container')) { warming = true; idle(warmOne); } };
     function warmOne() {
@@ -767,7 +894,7 @@
       const now = left.sort((a, b) => a[0] - b[0]).slice(0, many).map((x) => x[1]);
       for (const n of now) { warmed.add(n); n.setAttribute('data-warm', ''); }
       requestAnimationFrame((t) => requestAnimationFrame((u) => {
-        for (const n of now) n.removeAttribute('data-warm');
+        for (const n of now) { free(n); n.removeAttribute('data-warm'); }
         many = u - t < 20 ? Math.min(4, many + 1) : 1;
         idle(warmOne);
       }));
@@ -782,7 +909,7 @@
       return h;
     };
     const inEditing = (n) => {
-      const h = editHost(document.activeElement);
+      const h = editHost(active(document));
       return !!h && (h === n || h.contains(n));
     };
 
@@ -790,6 +917,7 @@
       if (n.isConnected) return;
       const i = idOf.get(n);
       if (i && nodes.get(i) === n) nodes.delete(i);
+      if (n.shadowRoot) forget(n.shadowRoot);
       for (const c of n.childNodes) forget(c);
     }
 
@@ -800,6 +928,8 @@
       detached = new Set();
       for (const op of ops) try { apply(op); } catch (err) { console.warn('[parlor]', err); }
       for (const n of detached) forget(n);
+      raise();
+      peek(ops);
       Pics.pump(); // 사라진 그림은 그만 받는다
       if (ops.some((o) => o.op === 'kids' || o.op === 'snap')) { refence(); warm(); }
       if (key === 'top') told(ops);
@@ -885,6 +1015,7 @@
     let count = 0;
     function pack(n) {
       const { i, c, ...o } = n._o;
+      if (o.s || o.m || o.p) throw say('안 기억함: 그림자나 떠 있는 창'), 0;
       if (++count > LOTS || NO.test(o.n)) throw say('안 기억함: ' + (count > LOTS ? '너무 많음' : o.n)), 0;
       if ('v' in o && o.n) { o.v = n.value; if ('checked' in n) o.k = n.checked; }
       let k = o.n ? kin(n) : [];
@@ -904,7 +1035,7 @@
 
     /** 누른 뒤 화면이 잠잠해지면, 무엇이 어떻게 바뀌었는지 기억한다 */
     function learn(w) {
-      if (!w.first) return;
+      if (!w.first || w.odd) return;
       count = 0;
       const out = [], at = new Set(), L = talkBox();
       boxes = boxesOf(L);
@@ -1124,7 +1255,7 @@
       tmp = null;
       g.todo = new Map([...g.need].map(([n, d]) => [n, new Set(d)]));
       g.T = win.T;
-      refence();
+      refence(); eye();
       if (key === 'top') told(ops);
       g.timer = setTimeout(land, 10000); // 누른 것이 서버에 닿지 못했다
       Parlor.drawn++;
@@ -1134,7 +1265,7 @@
     const roll = (n, t) => { n.scrollTo({ top: t.y === 'end' ? Math.sign(n.scrollTop || 1) * n.scrollHeight : t.y, behavior: 'instant' }); lastScroll.set(n, { x: n.scrollLeft, y: n.scrollTop }); };
 
     // 먼저 그린 뒤에 온 것은 모아 두었다가, 그린 것을 다 덮을 만큼 오면 한꺼번에 맞춘다. 하나씩 맞추면 반쯤 된 화면으로 돌아갔다 온다
-    const nodesIn = (o) => { let n = 1; if (o.c) for (const c of o.c) n += nodesIn(c); return n; };
+    const nodesIn = (o) => { let n = 1; if (o.s?.c) n += nodesIn(o.s); if (o.c) for (const c of o.c) n += nodesIn(c); return n; };
     function stay(ops) {
       const g = guess;
       if (ops[0].op === 'did') { if (ops[0].c === g.id) { g.did = performance.now(); clearTimeout(g.timer); } look(); return; }
@@ -1168,14 +1299,14 @@
       let miss = g.made; // 먼저 그린 것 가운데 진짜에 없던 것(과 글이 다른 것)의 수
       // 이미 맞춘 요소의 자식 목록은 마지막에 한 번만 화면에 넣는다. 도중에 떼면 움직임과 스크롤이 처음으로 돌아간다
       const pool = (p) => { let l = pools.get(p); if (!l) pools.set(p, (l = { a: kin(p).filter((c) => c._g === g), q: 0 })); return l; };
-      const fits = (n, o) => (o.n ? n._o.n === o.n && n._o.ns === o.ns && attrOf(n._o, 'class') === attrOf(o, 'class') : !n._o.n && !!n._o.t === !!o.t);
+      const fits = (n, o) => !o.s && !o.m && !o.p && (o.n ? n._o.n === o.n && n._o.ns === o.ns && attrOf(n._o, 'class') === attrOf(o, 'class') : !n._o.n && !!n._o.t === !!o.t);
       // 차례대로 짝을 찾는다. 뒤에 없으면 앞에서 지나친 것도 본다. 목록이 빈 채로 먼저 오고 칸이 뒤따라오기도 하는데,
       // 그때 끝에 있는 빈 글자가 먼저 짝지어지면서 칸들을 지나치기 때문이다
       const seek = (a, from, o) => { for (let q = from; q < a.length; q++) if (a[q]._g === g && fits(a[q], o)) return q; for (let q = 0; q < from; q++) if (a[q]._g === g && fits(a[q], o)) return q; return -1; };
       const after = (a, from, q, o) => { if (q < from) return from; if (!o.n) for (let j = from; j < q; j++) if (a[j]._o.n) return from; return q + 1; }; // 글이 요소를 건너뛰어 짝지어졌으면 자리는 그대로 둔다
       const take = (l, o) => {
         const no = o.n && l.a.some((c) => c._g === g && talks(c)) ? noIn(o) : null;
-        if (no != null) { const c = l.a.find((x) => x._g === g && noOf(x) === no); if (c && c._o.n === o.n) return adopt(c, o); return make(o); }
+        if (no != null) { const c = l.a.find((x) => x._g === g && noOf(x) === no); if (c && c._o.n === o.n && !o.s) return adopt(c, o); return make(o); }
         const q = seek(l.a, l.q, o);
         if (q < 0) return make(o);
         l.q = after(l.a, l.q, q, o);
@@ -1199,7 +1330,7 @@
         const z = kin(s), rk = kin(r), many = rk.length > 2 && z.filter(talks).length > 1;
         let q = 0;
         const arr = rk.map((c) => {
-          if (many) { const no = noOf(c), m = no != null && z.find((x) => x._g === g && noOf(x) === no); if (m) return trade(c, m); return c; }
+          if (many) { const no = noOf(c), m = no != null && z.find((x) => x._g === g && noOf(x) === no); if (m && !c._o.s) return trade(c, m); return c; }
           const j = seek(z, q, c._o);
           if (j < 0) return c;
           q = after(z, q, j, c._o);
@@ -1246,7 +1377,8 @@
           note(n, 'x');
           const base = due(n, 'x') ? g.T.get(n)?.x ?? '' : textIn(n._o), v = op.op === 'more' ? base + op.v : op.v;
           if (v !== textIn(n._o)) putText(n, v);
-        } else if (op.op === 'val') { if (n) { note(n, 'v'); due(n, 'v'); later.push(() => apply(op)); } }
+        } else if (op.op === 'shade') apply(op); // 뒤의 변화가 이 안을 가리킨다
+        else if (op.op === 'val') { if (n) { note(n, 'v'); due(n, 'v'); later.push(() => apply(op)); } }
         else later.push(() => apply(op));
       } catch (e) { console.warn('[parlor]', e); }
       // 진짜에서는 일어나지 않은 것을 되돌린다
@@ -1269,8 +1401,9 @@
       for (const f of later) try { f(); } catch (e) { console.warn('[parlor]', e); }
       for (const n of g.off) forget(n);
       detached = new Set();
+      raise();
       Pics.pump();
-      refence(); warm();
+      refence(); warm(); eye();
       if (key === 'top') told(ops.filter((o) => o.op !== 'did'));
       say(`맞춤: 다른 것 ${miss}, 받은 것 ${ops.length}, 앞서 남은 것 ${lost}, 기다림 ${Math.round(performance.now() - g.at)}ms`);
       if (miss > Math.max(12, g.m.n * 0.15)) Parlor.missed++;
@@ -1279,7 +1412,7 @@
     }
 
     // ── 폰 → 서버 ──
-    const idFor = (n) => { while (n && !idOf.has(n)) n = n.parentNode; return n ? idOf.get(n) : 0; };
+    const mine = (n) => { while (n && !idOf.has(n)) n = up(n); return n; }; // 번호가 있는 가장 가까운 요소
 
     function sendVal(n, type = 'input') {
       const i = idOf.get(n);
@@ -1302,17 +1435,19 @@
     const editable = (t) => t instanceof document.defaultView.Element &&
       ((t.tagName === 'INPUT' && !NOT_TEXT.test(t.type)) || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
 
+    const own = (e) => e.composedPath().some((t) => UI.owns(t));
+
     function wire() {
       document.addEventListener('click', (e) => {
-        if (UI.owns(e.target)) return; // 미러 안내 화면(파일 선택·받기)은 폰에서 그대로 동작
+        if (own(e)) return; // 미러 안내 화면(파일 선택·받기)은 폰에서 그대로 동작
         if (drag.suppress) { e.preventDefault(); e.stopPropagation(); return; }
         // 링크 이동·체크 토글은 서버가 하고 결과만 받는다. 단 입력칸은 기본 동작(포커스·커서 이동)을 막지 않는다:
         // iOS WebKit은 click 단계에서 포커스를 옮기는데, 막으면 키보드가 열린 채 다른 칸을 눌러도
         // 이전 칸에 포커스가 남아 글자가 엉뚱한 칸에 들어간다(직접 focus()를 불러도 iOS가 되돌림).
-        if (editable(e.target)) { if (document.activeElement !== e.target) e.target.focus(); }
+        let n = deep(e);
+        if (editable(n)) { if (active(document) !== n) n.focus(); }
         else e.preventDefault();
-        let n = e.target;
-        while (n && !idOf.has(n) && !n._g) n = n.parentNode;
+        while (n && !idOf.has(n) && !n._g) n = up(n);
         if (!n) return;
         // 누른 위치를 요소 안 비율로 보낸다(서버 화면에서 같은 자리를 누르도록).
         const ev = { f: key, type: 'click', i: idOf.get(n) || n };
@@ -1324,7 +1459,7 @@
         ev.c = act(named(n), !!(n.nodeType === 1 ? n : n.parentElement)?.closest('[data-chat-index]') || inside(n));
         post('event', ev);
       }, true);
-      document.addEventListener('submit', (e) => e.preventDefault(), true);
+      inner.push(['submit', (e) => e.preventDefault()], ['change', (e) => { if (e.target.shadowRoot) return; sendVal(e.target, 'change'); }]);
 
       const sendEdit = (t) => {
         const h = editHost(t);
@@ -1333,26 +1468,26 @@
         return !!h;
       };
       document.addEventListener('compositionstart', () => { composing = true; }, true);
-      document.addEventListener('compositionend', (e) => { composing = false; if (!sendEdit(e.target)) sendVal(e.target); }, true);
+      document.addEventListener('compositionend', (e) => { composing = false; if (!sendEdit(deep(e))) sendVal(deep(e)); }, true);
       document.addEventListener('input', (e) => {
         if (composing || e.isComposing) return;
-        if (br && br.n === e.target && br.now === undefined) {
+        const t = deep(e);
+        if (br && br.n === t && br.now === undefined) {
           // Enter 키로 생긴 줄바꿈은 서버도 같은 자리에서 스스로 하므로 보내지 않는다(보내면 '보내기'로 비운 칸이 다시 찬다)
-          br.now = e.target.value;
-          remember(e.target, br.now);
+          br.now = t.value;
+          remember(t, br.now);
           return;
         }
-        if (!sendEdit(e.target)) sendVal(e.target);
+        if (!sendEdit(t)) sendVal(t);
       }, true);
       // 편집을 마치면 그동안 미뤄 둔 서버 화면을 다시 받는다.
       document.addEventListener('focusout', (e) => {
-        if (editHost(e.target) && staleEdit) { staleEdit = false; post('resnap', { f: key }); }
+        if (editHost(deep(e)) && staleEdit) { staleEdit = false; post('resnap', { f: key }); }
       }, true);
 
       // 우클릭(contextmenu)·길게 누르기 → 서버 우클릭
       const ctxEvent = (t, x, y) => {
-        let n = t;
-        while (n && !idOf.has(n)) n = n.parentNode;
+        const n = mine(t);
         if (!n) return;
         const ev = { f: key, type: 'context', i: idOf.get(n) };
         const r = n.getBoundingClientRect?.();
@@ -1372,8 +1507,7 @@
         hoverAt = performance.now();
         const { t, x, y } = hoverLast;
         hoverLast = null;
-        let n = t;
-        while (n && !idOf.has(n)) n = n.parentNode;
+        const n = mine(t);
         if (!n) return;
         const ev = { f: key, type: 'hover', i: idOf.get(n) };
         const r = n.getBoundingClientRect?.();
@@ -1384,22 +1518,22 @@
         post('event', ev);
       };
       document.addEventListener('pointermove', (e) => {
-        if (e.pointerType !== 'mouse' || e.buttons || drag.on || UI.owns(e.target)) return;
-        hoverLast = { t: e.target, x: e.clientX, y: e.clientY };
+        if (e.pointerType !== 'mouse' || e.buttons || drag.on || own(e)) return;
+        hoverLast = { t: deep(e), x: e.clientX, y: e.clientY };
         if (performance.now() - hoverAt >= 80) sendHover();
         else if (!hoverTail) hoverTail = setTimeout(sendHover, 80);
       }, true);
       let lastLong = -Infinity;
       document.addEventListener('contextmenu', (e) => {
-        if (UI.owns(e.target)) return;
+        if (own(e)) return;
         e.preventDefault();
         if (performance.now() - lastLong < 1500) return; // 길게 누르기로 이미 보냄
-        ctxEvent(e.target, e.clientX, e.clientY);
+        ctxEvent(deep(e), e.clientX, e.clientY);
       }, true);
       let lp = null;
       document.addEventListener('pointerdown', (e) => {
-        if (e.pointerType === 'mouse' || UI.owns(e.target)) return;
-        const t = e.target;
+        if (e.pointerType === 'mouse' || own(e)) return;
+        const t = deep(e);
         const x = e.clientX;
         const y = e.clientY;
         clearTimeout(lp);
@@ -1425,21 +1559,32 @@
         document.addEventListener('pointerup', cancel, true);
         document.addEventListener('pointercancel', cancel, true);
       }, true);
-      document.addEventListener('change', (e) => sendVal(e.target, 'change'), true);
 
       document.addEventListener('keydown', (e) => {
-        if (!FWD.has(e.key) || e.isComposing || composing) return;
-        const t = e.target;
+        if (e.isComposing || composing || own(e)) return;
+        const t = deep(e);
         const at = typeof t.selectionStart === 'number' ? { s: t.selectionStart, e: t.selectionEnd } : {};
+        const mods = { shift: e.shiftKey, ctrl: e.ctrlKey, alt: e.altKey, meta: e.metaKey }, combo = e.ctrlKey || e.metaKey || e.altKey;
+        if (!FWD.has(e.key) || combo) {
+          // 단축키. 칸에 글을 치는 중이면 Ctrl·⌘·Alt와 함께 누른 것만, 아니면 글쇠 하나짜리(스페이스로 입력줄 가기 등)도 보낸다
+          if (!(FWD.has(e.key) || e.key.length === 1 || /^(Delete|Backspace|Home|End|PageUp|PageDown|F\d+)$/.test(e.key)) || e.getModifierState('AltGraph') || (!combo && (editable(t) || t.closest?.('button,a,summary,label,input,[role=button],[tabindex]')))) return;
+          const h = Keys.name(e);
+          if (Keys.own(e, h)) return;
+          if (Keys.takes(h) || /^(Enter|Tab|Escape)$/.test(e.key)) e.preventDefault();
+          if (e.repeat) return;
+          if (combo && 'value' in t) sendVal(t);
+          post('event', { f: key, type: 'hot', h, i: idOf.get(t) || 0, key: Keys.letter(e), code: e.code, mac: Keys.mac, ...mods, ...at });
+          return;
+        }
         br = null;
-        if (e.key === 'Tab') e.preventDefault();
+        if (e.key === 'Tab' || e.key === 'Escape') e.preventDefault(); // 대화 상자를 닫는 것도 서버가 정한다
         else if (e.key === 'Enter') {
           const breaks = t.tagName === 'TEXTAREA' && !e.ctrlKey && !e.altKey && !e.metaKey && !enterTaken.get(t)?.[e.shiftKey];
           if (breaks) br = { n: t, was: t.value, ...at };
           else e.preventDefault();
         }
         if ('value' in t) { sendVal(t); posted.delete(t); }
-        post('event', { f: key, type: 'key', i: idOf.get(t) || 0, key: e.key, shift: e.shiftKey, ctrl: e.ctrlKey, alt: e.altKey, meta: e.metaKey, ...at });
+        post('event', { f: key, type: 'key', i: idOf.get(t) || 0, key: e.key, ...mods, ...at });
       }, true);
 
       // 드래그: 마우스는 바로, 터치는 꾹 누른(300ms) 뒤 움직이면 드래그. 짧게 밀면 그냥 스크롤.
@@ -1448,8 +1593,7 @@
       let lastPt = null;
       let tail = null;
       const spotAt = (x, y) => {
-        let n = document.elementFromPoint(x, y);
-        while (n && !idOf.has(n)) n = n.parentNode;
+        const n = mine(hitAt(document, x, y));
         const r = n?.getBoundingClientRect?.();
         if (!r || !(r.width > 0 && r.height > 0)) return { x, y };
         return { x, y, i: idOf.get(n), fx: (x - r.left) / r.width, fy: (y - r.top) / r.height };
@@ -1461,7 +1605,7 @@
         post('event', { f: key, type: 'drag', phase: 'move', ...spotAt(lastPt.x, lastPt.y) });
       };
       document.addEventListener('pointerdown', (e) => {
-        if (e.button !== 0 || UI.owns(e.target)) return;
+        if (e.button !== 0 || own(e)) return;
         start = { x: e.clientX, y: e.clientY, t: performance.now(), mouse: e.pointerType === 'mouse' };
       }, true);
       document.addEventListener('pointermove', (e) => {
@@ -1499,7 +1643,7 @@
 
       const timers = new WeakMap();
       const early = new WeakMap(); // 요소 → 옛 말을 미리 불러 달라고 한 때와 그때의 높이
-      document.addEventListener('scroll', (e) => {
+      inner.push(['scroll', (e) => {
         const t = e.target === document ? document.scrollingElement : e.target;
         const i = t && idOf.get(t);
         if (!i || timers.has(t) || gliding.has(t)) return;
@@ -1508,7 +1652,7 @@
           // 손으로 민 것(과 그 미끄러짐)만 보낸다. 화면이 새로 짜이며 저절로 밀린 것까지 보내면 서버를 엉뚱한 데로 옮긴다.
           // 민 뒤에 무엇을 눌렀으면 미끄러짐도 멈췄고, 같은 상자가 다른 채팅이 되었을 수도 있다
           const now = performance.now(), was = touched.get(t) || -1e4;
-          if (gliding.has(t) || !((hand > pressed && now - hand < 3000 && under && t.contains(under)) || (was > pressed && now - was < 300))) return;
+          if (gliding.has(t) || !((hand > pressed && now - hand < 3000 && under && holds(t, under)) || (was > pressed && now - was < 300))) return;
           const l = lastScroll.get(t);
           if (l && Math.abs(l.x - t.scrollLeft) < 1.5 && Math.abs(l.y - t.scrollTop) < 1.5) return;
           lastScroll.set(t, { x: t.scrollLeft, y: t.scrollTop });
@@ -1523,7 +1667,9 @@
           }
           post('event', { f: key, type: 'scroll', i, q: rolls, x: t.scrollLeft, y: t.scrollTop, my, up, ...(chat && mark(t)), ...(hooks.scaled && my > 0 ? { ry: t.scrollTop / my } : {}) });
         }, 60));
-      }, true);
+      }]);
+      for (const [k, f] of inner) document.addEventListener(k, f, true);
+      document.addEventListener('load', (e) => { if (e.target.localName === 'link') eye(); }, true); // 모양 파일이 늦게 왔다
     }
 
     // 채팅에서 뿌리까지 올라가는 길을 뺀 모든 가지에 건다. 채팅이 없으면 문서 전체에

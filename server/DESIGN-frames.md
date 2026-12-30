@@ -102,7 +102,7 @@ detachedFromTarget / Page.frameDetached → 해당 프레임 상태 정리 + 폰
 8. iframe에서 `confirm()` → 폰에서 답한 값이 서버로 돌아감
 
 ## 범위 밖 / 남는 한계
-- iframe 안 캔버스·Shadow DOM·CSSOM 스타일은 최상위와 같은 한계를 그대로 가진다.
+- iframe 안 캔버스·CSSOM 스타일은 최상위와 같은 한계를 그대로 가진다(Shadow DOM은 12-31부터 미러한다).
 - 플러그인이 `postMessage`로 리수와 주고받는 건 서버 안에서 일어나므로 신경 쓸 필요 없다.
 - 플러그인 켜짐 상태가 브라우저별로 저장되므로, 서버 Chrome의 플러그인 설정은 미러 화면에서 따로 바꿔야 한다(README에 적을 것).
 - 실제 Dusk Atelier 화면은 플러그인을 꺼 둔 상태에서 설계했다. 구현 후 플러그인을 켜고 실제 창으로 다시 확인해야 한다.

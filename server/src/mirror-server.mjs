@@ -112,18 +112,19 @@ export async function startMirror(o) {
     if (opsJson.length < LONG || !opsJson.includes('"n":"style"')) return null;
     const x = new Set();
     const walk = (n) => {
-      if (!n?.c) return;
-      for (const c of n.c) {
+      if (!n) return;
+      if (n.s) walk(n.s); // 그림자 DOM 안
+      for (const c of n.c || []) {
         if (n.n === 'style' && c.v?.length > LONG) { c.x = keepText(c.v); delete c.v; x.add(c.x); } else walk(c);
       }
     };
     const ops = JSON.parse(opsJson);
-    for (const op of ops) { if (op.root) walk(op.root); else if (op.c) walk(op); }
+    for (const op of ops) { if (op.root) walk(op.root); else if (op.c || op.s) walk(op); }
     return x.size ? `"x":${JSON.stringify([...x])},"ops":${JSON.stringify(ops)}` : null;
   };
   // 화면이 바뀐 기록. 차례 번호(n)를 붙여 최근 것을 들고 있다가, 잠깐 나갔다 온 폰에는 놓친 것만 보낸다.
   // 소리·알림·파일처럼 그때 한 번으로 끝나는 것은 넣지 않는다(예전처럼 폰이 없으면 버린다).
-  const SCREEN = /^(snap|kids|attr|text|more|val|scroll|canvas|frame)$/;
+  const SCREEN = /^(snap|kids|attr|text|more|val|scroll|canvas|frame|shade|modal|pop)$/;
   const LOG_MAX = 1e6;
   let seq = 0, logSize = 0, log = []; // { n, f, ops, all: 화면 전체인지 }
   const lineOf = (res, e, kind) => {
@@ -535,6 +536,17 @@ export async function startMirror(o) {
         if (type === 'mousePressed') await sent;
         else await Promise.race([sent, new Promise((r) => setTimeout(r, 300))]);
       }
+    } else if (ev.type === 'back') {
+      // 안드로이드의 뒤로 가기: 화면을 덮은 플러그인 창(i)이 스스로 한 겹 닫게 해 보고, 그대로면 창을 숨긴다.
+      // 이렇게 해야 닫기 단추가 안 보이는 플러그인에서도 갇히지 않는다
+      const rec = [...frames.values()].find((x) => x.owner === i && (x.parentKey || 'top') === key);
+      const soon = (p, ms) => Promise.race([p.catch(() => false), new Promise((ok) => setTimeout(ok, ms, true))]); // 확인 창이 뜨면 답할 때까지 안 돌아온다
+      if (rec && !ev.force && await soon(evalIn(rec, '__parlor.back()'), 1500)) return;
+      if (await evaluate(`__parlor.seen(${i})`, key)) await evaluate(`__parlor.shut(${i})`, key);
+    } else if (ev.type === 'hot') {
+      const on = { key: String(ev.key), code: String(ev.code || ''), h: ev.h, mac: !!ev.mac, shift: !!ev.shift, ctrl: !!ev.ctrl, alt: !!ev.alt, meta: !!ev.meta };
+      for (const x of ['s', 'e']) if (Number.isInteger(ev[x]) && ev[x] >= 0) on[x] = ev[x];
+      await evaluate(`__parlor.hot(${i}, ${JSON.stringify(on)})`, key);
     } else if (ev.type === 'key') {
       const code = KEYS[ev.key];
       if (!code) return;
