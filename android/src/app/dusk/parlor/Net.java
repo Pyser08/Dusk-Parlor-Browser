@@ -43,19 +43,51 @@ final class Net {
     }
     if (route.startsWith("https://")) return web(route, ms);
     int k = route.lastIndexOf(':');
+    return reach(route.substring(0, k), Integer.parseInt(route.substring(k + 1)), ms, (raw) -> secure(raw, pin, seen));
+  }
+  /** 도메인마다 마지막으로 통한 주소. 앱을 껐다 켜도 남게 Main이 적어 둔다(learned) */
+  static final Map<String, InetAddress> KNOWN = new ConcurrentHashMap<>();
+  static volatile Runnable learned = () -> {};
+  private interface Talk { Socket over(Socket raw) throws IOException; }
+  /**
+   * 이름으로 주소를 찾아 잇는다. 이름을 묻는 신호가 한 번 사라지면 안드로이드는 5초 뒤에야 다시 물으므로(앱을 켠 직후에 실제로 그랬다),
+   * 늦으면 지난번에 통한 주소로 먼저 잇는다. 그 주소의 주인이 바뀌었으면 talk의 인증서·지문 확인에서 걸리고, 그때는 찾은 주소로 다시 잇는다.
+   */
+  private static Socket reach(String host, int port, int ms, Talk talk) throws IOException {
+    if (host.matches("[\\d.]+")) return talk.over(plug(InetAddress.getByName(host), port, ms));
+    InetAddress was = KNOWN.get(host);
+    Future<InetAddress> ask = POOL.submit(() -> InetAddress.getByName(host));
+    InetAddress a = found(ask, was == null ? 8000 : 200);
+    // 바로 '없다'고 하면 앱으로 막 돌아와 인터넷이 아직 안 열린 것일 수 있다. 이때 이으면 실패하지도 않고 1초 넘게 매달리므로 이름부터 몇 번 더 묻는다
+    for (int k = 0; k < 4 && a == null && ask.isDone(); k++) {
+      try { Thread.sleep(80); } catch (InterruptedException e) { break; }
+      ask = POOL.submit(() -> InetAddress.getByName(host)); a = found(ask, was == null ? 8000 : 200);
+    }
+    if (a == null && was != null) try { return talk.over(plug(was, port, Math.min(ms, 3000))); }
+    catch (IOException e) { a = found(ask, 8000); if (a == null || a.equals(was)) throw e; }
+    if (a == null) throw new UnknownHostException(host);
+    Socket s = talk.over(plug(a, port, ms));
+    if (!a.equals(KNOWN.put(host, a))) learned.run();
+    return s;
+  }
+  private static InetAddress found(Future<InetAddress> ask, int ms) {
+    try { return ask.get(ms, TimeUnit.MILLISECONDS); } catch (ExecutionException | TimeoutException | InterruptedException e) { return null; }
+  }
+  private static Socket plug(InetAddress a, int port, int ms) throws IOException {
     Socket raw = new Socket();
-    try { raw.setTcpNoDelay(true); raw.connect(new InetSocketAddress(route.substring(0, k), Integer.parseInt(route.substring(k + 1))), ms); } catch (IOException e) { raw.close(); throw e; }
-    return secure(raw, pin, seen);
+    try { raw.setTcpNoDelay(true); raw.connect(new InetSocketAddress(a, port), ms); return raw; } catch (IOException e) { raw.close(); throw e; }
   }
   /** 보통 웹 주소처럼 인증서를 확인하는 연결. 앞단 서버나 터널 너머에 있는 것이 우리 서버인지는 hello가 확인한다 */
   static Socket web(String origin, int ms) throws IOException {
-    URI u = URI.create(origin); int port = u.getPort() > 0 ? u.getPort() : 443; Socket raw = new Socket();
-    try {
-      raw.setTcpNoDelay(true); raw.connect(new InetSocketAddress(u.getHost(), port), ms); raw.setSoTimeout(8000);
-      SSLSocket s = (SSLSocket) ((SSLSocketFactory) SSLSocketFactory.getDefault()).createSocket(raw, u.getHost(), port, true);
-      SSLParameters p = s.getSSLParameters(); p.setEndpointIdentificationAlgorithm("HTTPS"); s.setSSLParameters(p); s.startHandshake(); s.setSoTimeout(0);
-      return s;
-    } catch (IOException e) { raw.close(); throw e; } catch (RuntimeException e) { raw.close(); throw new IOException(e); }
+    URI u = URI.create(origin); int port = u.getPort() > 0 ? u.getPort() : 443;
+    return reach(u.getHost(), port, ms, (raw) -> {
+      try {
+        raw.setSoTimeout(8000);
+        SSLSocket s = (SSLSocket) ((SSLSocketFactory) SSLSocketFactory.getDefault()).createSocket(raw, u.getHost(), port, true);
+        SSLParameters p = s.getSSLParameters(); p.setEndpointIdentificationAlgorithm("HTTPS"); s.setSSLParameters(p); s.startHandshake(); s.setSoTimeout(0);
+        return s;
+      } catch (IOException e) { raw.close(); throw e; } catch (RuntimeException e) { raw.close(); throw new IOException(e); }
+    });
   }
   /** 미리 이어 둔 연결. 확인하느라 이은 것을 버리지 않고 화면이 쓴다(새로 이으면 왕복 세 번이 더 든다). 20초가 지나면 버린다 */
   private static final Map<String, Deque<Socket>> SPARE = new HashMap<>();
@@ -191,9 +223,9 @@ final class Net {
     int hold = lan ? 500 : 0; // 집 안 길을 아는 서버일 때만 바깥 길이 양보한다. 없으면 기다릴 까닭이 없다
     boolean more = true;
     for (String r : routes) {
-      if (more && r.startsWith("https://")) { more = false; for (int k = 0; k < 2; k++) POOL.execute(() -> { try { keep(r, web(r, 6000)); } catch (IOException ignored) {} }); } // 확인하는 동안 화면이 곧 쓸 연결도 이어 둔다. 확인이 끝나야 쓴다
+      if (more && r.startsWith("https://")) { more = false; for (int k = 0; k < 2; k++) POOL.execute(() -> { try { keep(r, soon(() -> web(r, 6000))); } catch (Exception ignored) {} }); } // 확인하는 동안 화면이 곧 쓸 연결도 이어 둔다. 확인이 끝나야 쓴다
       boolean web = r.startsWith("https://"), home = !web && inside(r); if (home && !near) continue;
-      c.submit(() -> { if (web) { hello(r, pin, 6000); yield(from, hold); } else open(r, pin, home ? ms : 6000, null).close(); return r; }); n++; out |= !home;
+      c.submit(() -> { if (web) { soon(() -> { hello(r, pin, 6000); return r; }); yield(from, hold); } else soon(() -> open(r, pin, home ? ms : 6000, null)).close(); return r; }); n++; out |= !home;
     }
     if (near) { c.submit(() -> { List<JSONObject> l = find(ms, pin); if (l.isEmpty()) throw new IOException(); String r = l.get(0).getString("route"); open(r, pin, ms, null).close(); return r; }); n++; }
     int late = hold + (out ? 500 : 0);
@@ -205,6 +237,14 @@ final class Net {
       return f.get();
     } catch (ExecutionException ignored) {} catch (InterruptedException e) { return null; }
     return null;
+  }
+  /**
+   * 앱으로 막 돌아온 순간에는 안드로이드가 아직 인터넷을 열어 주지 않아 0초 만에 실패할 때가 있다(열 번에 한 번쯤). 그대로 두면 집 안 찾기가
+   * 끝날 때까지 3초를 기다리게 되므로, 연결조차 못 한 것은 2초 동안 짧은 사이로 다시 해 본다. 지문이 다른 것은 다시 하지 않는다.
+   */
+  private static <T> T soon(Callable<T> c) throws Exception {
+    long end = System.nanoTime() + 2000000000L;
+    for (;;) try { return c.call(); } catch (UnknownHostException | SocketException e) { if (System.nanoTime() > end) throw e; Thread.sleep(100); }
   }
   private static void yield(long from, int ms) throws InterruptedException { long left = ms - (System.nanoTime() - from) / 1000000; if (left > 0) Thread.sleep(left); }
 

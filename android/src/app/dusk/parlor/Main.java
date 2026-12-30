@@ -39,6 +39,7 @@ public final class Main extends Activity {
   @Override protected void onCreate(Bundle b) {
     super.onCreate(b);
     box = getSharedPreferences("parlor", MODE_PRIVATE);
+    names(box);
     if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) WebView.setWebContentsDebuggingEnabled(true);
     root = new FrameLayout(this); root.setBackgroundColor(BG); setContentView(root);
     ConnectivityManager cm = getSystemService(ConnectivityManager.class);
@@ -48,6 +49,11 @@ public final class Main extends Activity {
     cm.registerDefaultNetworkCallback(watch);
     JSONObject s = byId(box.getString("last", ""));
     if (s != null) open(s); else home();
+  }
+  /** 도메인마다 마지막으로 통한 주소를 꺼내고, 바뀌면 적어 둔다(Net.reach가 쓴다) */
+  private static void names(android.content.SharedPreferences box) {
+    try { JSONObject o = new JSONObject(box.getString("names", "{}")); for (java.util.Iterator<String> i = o.keys(); i.hasNext(); ) { String h = i.next(), a = o.getString(h); if (a.matches("[\\d.]+|[\\da-fA-F:.]*:[\\da-fA-F:.]*")) Net.KNOWN.putIfAbsent(h, java.net.InetAddress.getByName(a)); } } catch (JSONException | java.io.IOException ignored) {}
+    Net.learned = () -> { JSONObject o = new JSONObject(); try { for (Map.Entry<String, java.net.InetAddress> e : Net.KNOWN.entrySet()) o.put(e.getKey(), e.getValue().getHostAddress()); } catch (JSONException ignored) {} box.edit().putString("names", o.toString()).apply(); };
   }
   /** 이만큼 뒤에 있었으면 연결이 죽었다고 본다. 안드로이드 15부터는 앱이 뒤로 가면 5초 뒤에 인터넷을 끊는다 */
   private static final long ASLEEP = Build.VERSION.SDK_INT >= 35 ? 4500 : 60000;
