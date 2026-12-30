@@ -24,14 +24,14 @@ const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 const AGENT = (process.env.PARLOR_PAINT ? 'window.__parlorPaint = 1;\n' : '') + readFileSync(here('./agent.js'), 'utf8');
 const CLIENT_HTML = readFileSync(here('../client/index.html'), 'utf8');
 // 폰이 받는 코드 한 벌: 미러 + 새 화면(view.js 안에 view.css를 넣음). 파일이 바뀌면 다시 묶는다.
-const PARTS = ['../client/mirror.js', '../client/view.js', '../client/view.css', '../client/sheet.css'].map(here);
+const PARTS = ['../client/mirror.js', '../client/view.js', '../client/view.css', '../client/sheet.css', '../client/bard.css'].map(here);
 let bundle = null;
 function clientJs() {
   const at = PARTS.map((f) => statSync(f).mtimeMs).join();
   if (bundle?.at === at) return bundle;
-  const [mirror, view, css, sheet] = PARTS.map((f) => readFileSync(f, 'utf8'));
+  const [mirror, view, css, sheet, bard] = PARTS.map((f) => readFileSync(f, 'utf8'));
   const small = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\s*\n\s*/g, '\n').trim();
-  const js = Buffer.from(mirror + '\n' + view.replace("'__VIEW_CSS__'", () => JSON.stringify(small(css))).replace('__SHEET_CSS__', () => small(sheet)));
+  const js = Buffer.from(mirror + '\n' + view.replace("'__VIEW_CSS__'", () => JSON.stringify([...css.split('/* ── 채팅 ── */'), bard].map(small))).replace('__SHEET_CSS__', () => small(sheet)));
   return (bundle = { at, js, gz: zlib.gzipSync(js, { level: 9 }), tag: `"${createHash('sha256').update(js).digest('base64url').slice(0, 16)}"` });
 }
 const LOGIN_HTML = readFileSync(here('../client/login.html'));
@@ -62,7 +62,7 @@ export async function startMirror(o) {
   // 서버 → 폰 메시지: { f: 프레임 키, ops: [...] }. 최상위 프레임 키는 'top'.
   const dbg = process.env.PARLOR_DEBUG ? (...a) => console.error('[dbg]', ...a) : () => {};
   // 상태(/__parlor/stats): 최근 1분 동안 폰으로 보낸 양과 종류, 최근 입력 처리 시간
-  const stats = { sent: [], wire: [], events: [], stalls: [] };
+  const stats = { sent: [], wire: [], events: [], stalls: [], crashes: [] };
   const statSent = (bytes, kind) => {
     const now = Date.now();
     stats.sent.push([now, bytes, kind]);
@@ -405,6 +405,28 @@ export async function startMirror(o) {
   frames.set('top', frames.get('top') || { key: 'top', frameId: topFrameId, sess: page, owner: 0 });
   await page.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
   await page.send('Page.navigate', { url: target.href });
+
+  // 리스 화면이 죽으면(대개 메모리 부족) 다시 연다. 그대로 두면 폰은 멈춘 화면만 보고, 누른 것은 끝나지 않는 명령 뒤에 쌓인다.
+  // 열자마자 또 죽는 일이 이어지면 1분씩 쉬었다가 연다
+  cdp.on((m) => {
+    if (m.method !== 'Target.targetCrashed') return;
+    const id = m.params.targetId;
+    if (id !== page.targetId) { // 플러그인 창만 죽었다. 기다리던 것만 풀어 준다
+      const rec = frames.get(keyByFrameId.get(id));
+      if (rec) { cdp.drop(rec.sess.id, '플러그인 창이 죽음'); dropFrame(id); }
+      return;
+    }
+    const now = Date.now();
+    stats.crashes = [...stats.crashes, now].slice(-10);
+    const again = stats.crashes.filter((t) => now - t < 600000).length > 2;
+    console.error(`[parlor] 리스 화면이 죽어서 ${again ? '1분 뒤 ' : ''}다시 열어요 (${m.params.status || '까닭 모름'})`);
+    cdp.drop(page.id, '리스 화면이 죽음');
+    for (const rec of [...frames.values()]) if (rec.key !== 'top') { cdp.drop(rec.sess.id, '리스 화면이 죽음'); dropFrame(rec.frameId); }
+    for (const ck of keyByContext.keys()) if (ck.startsWith(page.id + ':')) keyByContext.delete(ck);
+    dialog = null;
+    broadcast('top', '[{"op":"revive"}]');
+    setTimeout(() => page.send('Page.navigate', { url: target.href }).catch((e) => console.error('[parlor] 다시 열지 못함', e.message)), again ? 60000 : 300);
+  });
 
   // PC에서 저장하면 서버 Chrome의 리스는 옛 내용을 들고 있게 된다. 그대로 쓰면 저장이 거절되거나(RisuBard·PocketRisu)
   // PC에서 쓴 것을 덮을 수 있어서(RisuAI), 폰이 들어올 때 리스를 새로 연다. PC의 저장은 모두 이 서버를 지나가서 알 수 있다.
@@ -991,6 +1013,7 @@ export async function startMirror(o) {
           '그림(켠 뒤로)': shrinker ? `${shrinker.stats.count}장, 원본 ${kb(shrinker.stats.from)} → ${kb(shrinker.stats.to)}` : '줄이지 않음',
           '최근 입력(기다림·처리 ms)': stats.events.slice().reverse(),
           '리스가 멈춘 때': stats.stalls.slice().reverse(),
+          '리스 화면이 죽어서 다시 연 때': stats.crashes.map((t) => new Date(t).toISOString().slice(0, 19)).reverse(),
           '서버 리수 JS 메모리': m.JSHeapUsedSize ? Math.round(m.JSHeapUsedSize / 1048576) + 'MB' : '?',
           '서버 리수 DOM 노드 수': m.Nodes ?? '?',
           '연결된 폰': clients.size,
@@ -1063,6 +1086,7 @@ export async function startMirror(o) {
     get exits() { return exits.get(); },
     get far() { return far; }, // 중계에 나가 있는 연결(시험용)
     page,
+    gone: cdp.gone, // Chrome이 통째로 꺼지면 끝난다
     get sid() { return current?.sid ?? ''; }, // 지금 탭을 쓰는 폰(시험용)
     evaluate: (expr) => evaluate(expr),
     async close() {

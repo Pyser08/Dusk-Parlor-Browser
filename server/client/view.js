@@ -4,38 +4,51 @@
 (() => {
   const P = window.Parlor;
   if (!P) return;
-  const CSS = '__VIEW_CSS__';
+  const [BOTH, RISU, BARD] = '__VIEW_CSS__'; // 함께 쓰는 색, RisuAI·PocketRisu의 모양(view.css), RisuBard의 모양(bard.css)
   const html = document.documentElement;
   const q = (s, r = document) => r.querySelector(s);
   const qa = (s, r = document) => r.querySelectorAll(s);
 
   // ── 고른 것 저장(이 기기에만) ──
   const KEY = 'parlor-view';
-  const BASE = { on: { talk: 1, side: 1, set: 1, home: 1 }, tone: 'dark', talk: 'text', font: 'read', size: 100, skin: null };
+  // ui: 'base' 리스 원래 화면, 'dusk' 우리 새 화면, 그 밖은 넣은 파일의 번호. 비어 있으면 리스에 맞춰 정한다
+  // files: 넣은 UI 파일들 [{ id, name, bg, key }]. 모양은 크므로 파일마다 따로 둔다. trial: 써 보는 중이면 그 전에 쓰던 ui
+  const BASE = { ui: '', files: [], trial: null, on: { talk: 1, side: 1, set: 1, home: 1 }, tone: 'dark', talk: 'text', font: 'read', size: 100 };
   let opt = { ...BASE };
-  try { const o = JSON.parse(localStorage.getItem(KEY) || '{}'); opt = { ...BASE, ...o, on: { ...BASE.on, ...o.on } }; } catch {}
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(opt)); } catch {} };
+  const looks = new Map(); // 파일 번호 → 모양
+  const lookOf = (id) => { if (!looks.has(id)) { let c = ''; try { c = localStorage.getItem(KEY + ':' + id) || ''; } catch {} looks.set(id, c); } return looks.get(id); };
+  const drop = (id) => { looks.delete(id); try { localStorage.removeItem(KEY + ':' + id); } catch {} };
+  try {
+    const { skin, ...o } = JSON.parse(localStorage.getItem(KEY) || '{}');
+    opt = { ...BASE, ...o, on: { ...BASE.on, ...o.on } };
+    if (skin?.css) { localStorage.setItem(KEY + ':old', skin.css); opt.files = [{ id: 'old', name: skin.name || 'UI' }]; opt.ui = 'old'; } // 하나만 넣을 수 있던 때의 파일
+    if (!Object.values(opt.on).some(Boolean)) { opt.ui = 'base'; opt.on = { ...BASE.on }; }
+    if (opt.trial != null) { opt.ui = opt.trial; opt.trial = null; } // 써 보다가 정하지 않고 껐으면 쓰던 것으로 돌아간다
+    save();
+  } catch {}
 
   // ── 모양 입히기 ──
   let sheet; let skinSheet;
   try {
-    sheet = new CSSStyleSheet(); sheet.replaceSync(CSS);
+    sheet = new CSSStyleSheet(); sheet.replaceSync(BOTH + RISU);
     skinSheet = new CSSStyleSheet();
     document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet, skinSheet];
   } catch { sheet = null; }
-  const tags = sheet ? [] : [CSS, ''].map((t) => { const s = document.createElement('style'); s.textContent = t; return s; });
+  const tags = sheet ? [] : [BOTH + RISU, ''].map((t) => { const s = document.createElement('style'); s.textContent = t; return s; });
   const dark = matchMedia('(prefers-color-scheme: dark)');
   const isDark = () => (opt.tone === 'auto' ? dark.matches : opt.tone !== 'light');
   dark.addEventListener?.('change', () => paint());
 
-  // RisuBard는 화면 구조와 스킨이 따로 있으므로 위키까지 원래 화면 그대로 둔다
+  // RisuBard는 화면 구조와 스킨이 따로 있으므로, 고르기 전에는 원래 화면 그대로 둔다
   let kind = '';
   const findKind = () => {
     if (/bard/i.test(document.title) || q('[data-skin-part=app-shell]')) return 'bard';
     if (/pocket/i.test(document.title)) return 'pocket';
     return q('#app main') ? 'ai' : '';
   };
-  const any = () => !!kind && kind !== 'bard' && Object.values(opt.on).some(Boolean);
+  const ui = () => (opt.ui === 'base' || opt.ui === 'dusk' || opt.files.some((f) => f.id === opt.ui) ? opt.ui : kind === 'bard' ? 'base' : 'dusk');
+  const any = () => !!kind && ui() !== 'base' && Object.values(opt.on).some(Boolean);
 
   // 하늘: 점으로 찍은 오로라. 한 번만 그려 그림으로 쓴다(움직이지 않음)
   const skies = {};
@@ -86,6 +99,40 @@
     wrap(m, now);
   }
 
+  // RisuBard: 자리는 원래대로 두므로 껍데기(wrap)는 표시하지 않고, 모양을 줄 것에만 이름표를 붙인다
+  function words(m) {
+    part(m, 'message');
+    const card = q('[data-skin-part=message-card]', m) || m, head = card.firstElementChild, foot = card.lastElementChild;
+    const top = head !== foot && !q('.chattext, textarea', head);
+    if (top) slot(head, 'head');
+    if (head !== foot && !q('.chattext, textarea', foot)) slot(foot, 'foot');
+    for (const t of qa('[data-chat-turn-reference]', m)) slot(t, 'turn');
+    if (top) { slot(q('.shadow-lg', head), 'face'); slot([...qa('span', head)].findLast((e) => !e.hasAttribute('data-chat-turn-reference')), 'name'); }
+    slot(q('.chattext', m), 'text');
+    slot([...qa('textarea', m)].find((e) => !e.closest('.chattext')), 'edit');
+    slot(q('.lucide-bot', foot)?.closest('button'), 'model');
+    slot(q('.mobile-message-actions, .button-icon-menu', foot), 'tools');
+  }
+  const S = (n) => `[data-skin-part=${n}]`;
+  function bard() {
+    const on = opt.on;
+    if (on.talk && part(q(S('chat-screen')), 'screen')) {
+      const c = part(q(S('composer-field')), 'composer');
+      part(q(S('composer')), 'dock');
+      if (c) { slot(q('textarea', c), 'input'); slot(q('button[aria-label=menu], .lucide-menu', c)?.closest('button'), 'menu'); slot(btn(c, 'maximize-2 minimize-2'), 'expand'); slot([...c.querySelectorAll(':scope>button')].at(-1), 'send'); }
+      for (const m of qa('.risu-chat[data-chat-index]')) words(m);
+      part(q('[data-chat-scroll-navigator]'), 'jump');
+    }
+    if (on.side) {
+      slot(q('[data-chat-pane]>button>.lucide-arrow-right')?.parentElement, 'open');
+      part(q('[data-responsive-sidebar-host]'), 'side'); part(q(S('sidebar-rail')), 'rail'); part(q(S('sidebar-panel')), 'panel');
+    }
+    const set = on.set && part(q('.settings-workspace'), 'settings');
+    if (set) { part(q('[data-settings-navigation]', set), 'list'); part(q('main', set), 'page'); }
+    if (on.home && !set) part(q('[data-home-brand]')?.parentElement, 'home');
+  }
+  const say = (m) => (kind === 'bard' ? words(m) : message(m));
+
   function talk() {
     const screen = part(q('.default-chat-screen'), 'screen');
     if (!screen) return;
@@ -121,7 +168,7 @@
       if (!c.childElementCount) { slot(c, 'gap'); continue; }
       slot(c, 'char');
       const pin = q(':scope > .absolute', c) || c.firstElementChild;
-      const on = pin && !q('[data-char-id]', pin) && /\bh-(?!0\b|2\b)|(?:^|\s)opacity-100/.test(pin.className);
+      const on = pin && !q('[data-char-id]', pin) && /(?:^|\s)(?:bg-(?:white|textcolor)|opacity-100)(?:\s|$)|h-\[20px\]/.test(pin.className);
       c.toggleAttribute('data-on', !!on);
       slot(pin && !q('[data-char-id]', pin) ? pin : null, 'pin');
     }
@@ -200,6 +247,7 @@
 
   function tag() {
     if (!any()) return;
+    if (kind === 'bard') return bard();
     if (opt.on.talk) talk();
     if (opt.on.side) side();
     if (opt.on.set) settings();
@@ -269,10 +317,15 @@
     setTimeout(() => m.style.removeProperty('display'), 900); // 서버에서 안 닫혔으면 다시 보여 준다
   }, true);
 
-  // ── 앱 스킨: 파일 하나로 부품의 색과 모양을 바꾼다(HandOff/SKIN.md) ──
-  // 바깥 주소는 불러오지 않는다. 스킨이 누가 언제 앱을 쓰는지 알아낼 수 없게 한다
-  const skinCss = () => String(opt.skin?.css || '').replace(/@import[^;]*;?/gi, '').replace(/url\(\s*(['"]?)(?!data:|#)[^)]*\)/gi, 'none');
-  const wear = () => { try { skinSheet?.replaceSync(any() ? skinCss() : ''); } catch {} };
+  // ── UI 파일: 파일 하나로 부품의 색과 모양을 바꾼다(HandOff/SKIN.md). Dusk UI 위에 덧입힌다 ──
+  // 바깥 주소는 불러오지 않는다. 파일이 누가 언제 앱을 쓰는지 알아낼 수 없게 한다
+  const skinCss = () => String(ui() === 'base' || ui() === 'dusk' ? '' : lookOf(ui())).replace(/@import[^;]*;?/gi, '').replace(/url\(\s*(['"]?)(?!data:|#)[^)]*\)/gi, 'none');
+  let suit = RISU;
+  const wear = () => {
+    const now = kind === 'bard' ? BARD : RISU;
+    if (now !== suit) { suit = now; if (sheet) sheet.replaceSync(BOTH + now); else tags[0].textContent = BOTH + now; }
+    try { skinSheet?.replaceSync(any() ? skinCss() : ''); } catch {}
+  };
   function readSkin(name, text) {
     let css = text; let title = name.replace(/\.[^.]+$/, '');
     if (/^\s*\{/.test(text)) {
@@ -284,49 +337,77 @@
       css = [...text.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/gi)].map((m) => m[1]).join('\n');
     } else title = /@name\s+([^\n*]+)/.exec(text)?.[1].trim() || title;
     if (!/\{[^}]*\}/.test(css)) throw new Error('모양이 들어 있지 않은 파일이에요');
-    return { name: String(title).slice(0, 60), css };
+    const pick = (k) => (new RegExp(`--${k}\\s*:\\s*(#[0-9a-f]{3,8}|(?:rgb|hsl|oklch)a?\\([^)]*\\))`, 'i').exec(css) || [])[1]; // 고르는 그림에 쓸 색
+    return { name: String(title).slice(0, 60), css, bg: pick('bg'), key: pick('key') };
+  }
+  // 넣은 파일을 목록에 두고 바로 입혀 본다. 이름이 같으면 새것으로 바꾼다
+  function add({ css, ...f }) {
+    const same = opt.files.find((x) => x.name === f.name), id = same?.id || 'f' + Date.now().toString(36);
+    try { localStorage.setItem(KEY + ':' + id, css); } catch { throw new Error('둘 자리가 모자라요. 안 쓰는 UI를 먼저 빼 주세요'); }
+    looks.set(id, css);
+    const files = same ? opt.files.map((x) => (x === same ? { ...f, id } : x)) : [...opt.files, { ...f, id }];
+    const was = opt.trial ?? ui();
+    api.set({ files, ui: id, trial: was === id ? null : was });
   }
 
-  // ── 앱 화면 창 ──
+  // ── UI 창 ──
   const host = document.createElement('div');
   host.id = '__parlor-view';
   const root = host.attachShadow({ mode: 'open' });
   host.style.cssText = 'all:initial!important;position:fixed!important;inset:0!important;z-index:2147483600!important;pointer-events:none!important;display:block!important';
-  root.innerHTML = `<style>__SHEET_CSS__</style><button id="gear" hidden aria-label="앱 화면"><svg viewBox="0 0 24 24"><path d="M4 7h9m5 0h2M4 17h2m5 0h9"/><circle cx="15.5" cy="7" r="2.5"/><circle cx="8.500" cy="17" r="2.500"/></svg></button><div id="veil" hidden><section role="dialog" aria-label="앱 화면"></section></div>`;
+  root.innerHTML = `<style>__SHEET_CSS__</style><button id="gear" hidden aria-label="UI 바꾸기"><svg viewBox="0 0 24 24"><path d="M4 7h9m5 0h2M4 17h2m5 0h9"/><circle cx="15.5" cy="7" r="2.5"/><circle cx="8.500" cy="17" r="2.500"/></svg><span>UI</span></button><div id="veil" hidden><section role="dialog" aria-label="UI"></section></div><div id="try" role="status" hidden><span></span><button data-try="0">되돌리기</button><button data-try="1">이대로 쓰기</button></div>`;
   const $ = (id) => root.getElementById(id);
   const box = root.querySelector('section');
   const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
   const put = () => { if (!host.isConnected) html.append(host); };
   const old = P.UI.owns; P.UI.owns = (t) => t === host || old(t);
 
-  // 설정 화면에서만 닫기 단추 옆에 나온다
+  // 설정 화면에서만 오른쪽 위에 나온다. 닫기(X)가 있으면 그 왼쪽, 없으면(리스바드의 설정 목록) 맨 윗줄 오른쪽 끝
   function gear() {
     put();
     const c = q('.rs-setting-cont, .settings-workspace');
-    const x = c && q('.lucide-circle-x, .lucide-x', c)?.closest('button')?.getBoundingClientRect();
-    const show = !!x?.width && (kind === 'bard' || !q('.rs-setting-cont-4', c)) && $('veil').hidden;
+    const list = c && q('.rs-setting-cont-3, [data-settings-navigation]', c)?.getBoundingClientRect().width; // 설정 하나를 열어 목록이 안 보일 때는 감춘다
+    const end = c && q('.lucide-circle-x, .lucide-x', c)?.closest('button')?.getBoundingClientRect();
+    const x = end?.width ? end : c && q('[data-settings-navigation] [data-settings-close]', c)?.getBoundingClientRect();
+    // 닫기 단추를 감춘 UI 파일을 써도 이 단추는 나와야 한다
+    const lost = c && !x?.width && ui() !== 'base' && ui() !== 'dusk';
+    const show = !!(x?.width || lost) && !!(list || lost && !q('.rs-setting-cont-4', c)) && $('veil').hidden;
     const g = $('gear');
     if (g.hidden === show) g.hidden = !show;
     if (!show) return;
-    g.style.top = Math.max(0, x.top + x.height / 2 - 22) + 'px';
-    g.style.right = innerWidth - x.left + 8 + 'px';
+    g.style.top = lost ? 'calc(10px + env(safe-area-inset-top,0px))' : Math.max(0, x.top + x.height / 2 - 22) + 'px';
+    g.style.right = lost || x !== end ? '10px' : innerWidth - x.left + 8 + 'px';
   }
 
   const PART = [['talk', '채팅'], ['side', '옆 막대'], ['set', '설정'], ['home', '처음 화면']];
   const seg = (key, cur, list) => `<div class="seg" role="radiogroup">${list.map(([v, t]) => `<button role="radio" aria-checked="${v === cur}" data-set="${key}" data-v="${v}">${t}</button>`).join('')}</div>`;
   const call = async (path, body) => { const r = await fetch('/__parlor/' + path, { method: body ? 'POST' : 'GET', headers: { 'content-type': 'application/json' }, body: body && JSON.stringify(body) }); if (!r.ok) throw new Error(r.status); return r.json(); };
 
+  // 고르는 그림: 채팅 화면을 줄여 놓은 모양
+  const color = (v, d) => (/^[#\w(),.%/ -]+$/.test(v || '') ? v : d);
+  const card = (id, name, cls, f = {}) => `<button class="card" role="radio" aria-checked="${ui() === id}" data-ui="${esc(id)}"><span class="mini ${cls}"${cls === 'file' ? ` style="--b:${color(f.bg, '#21222d')};--k:${color(f.key, '#b9a8ff')}"` : ''}><i></i><i></i><i></i><i></i></span><span>${esc(name)}</span></button>`;
   function main() {
-    const bard = kind === 'bard';
-    box.innerHTML = `<header><h2>앱 화면</h2><button class="x" data-do="close" aria-label="닫기"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header>
-      ${bard ? '' : `<h3>밝기</h3>${seg('tone', opt.tone, [['dark', '어둡게'], ['light', '밝게'], ['auto', '기기 설정'], ['risu', '리스 색']])}
+    const mine = opt.files.find((f) => f.id === ui());
+    box.innerHTML = `<header><h2>UI</h2><button class="x" data-do="close" aria-label="닫기"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header>
+      <div class="cards" role="radiogroup" aria-label="UI 고르기">${card('base', '기본', 'base')}${card('dusk', 'Dusk UI', 'dusk')}${opt.files.map((f) => card(f.id, f.name, 'file', f)).join('')}<label class="card add"><span class="mini"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span><span>파일 넣기</span><input type="file" accept=".css,.json,.html,.txt,text/*,application/json"></label></div><p class="err" role="alert" hidden></p>
+      ${mine ? `<div class="row"><span>${esc(mine.name)}</span><button class="pill" data-do="bare">빼기</button></div>` : ''}
+      ${ui() === 'base' ? '' : `<h3>밝기</h3>${seg('tone', opt.tone, [['dark', '어둡게'], ['light', '밝게'], ['auto', '기기 설정'], ['risu', '리스 색']])}
       <h3>채팅</h3>${seg('talk', opt.talk, [['text', '글'], ['msgr', '메신저']])}
       <h3>글꼴</h3>${seg('font', opt.font, [['read', '바탕'], ['ui', '고딕'], ['risu', '리스 글꼴']])}
       <div class="row"><span>글자 크기</span><button class="step" data-size="-5" aria-label="작게">−</button><output>${opt.size}%</output><button class="step" data-size="5" aria-label="크게">+</button></div>
-      <h3>화면 고르기</h3>${PART.map(([k, t]) => `<div class="row"><span>${t}</span>${seg('on.' + k, opt.on[k] ? '1' : '0', [['1', '새 화면'], ['0', '리스 화면']])}</div>`).join('')}
-      <h3>앱 스킨</h3><div class="row"><span>${opt.skin ? esc(opt.skin.name) : '없음'}</span>${opt.skin ? '<button class="pill" data-do="bare">빼기</button>' : ''}<label class="pill">파일 넣기<input type="file" accept=".css,.json,.html,.txt,text/*,application/json" hidden></label></div><p class="err" hidden></p>`}
+      <h3>화면마다 고르기</h3>${PART.map(([k, t]) => `<div class="row"><span>${t}</span>${seg('on.' + k, opt.on[k] ? '1' : '0', [['1', '새 화면'], ['0', '기본']])}</div>`).join('')}`}
       <h3>기기</h3><button class="line" data-do="pair">다른 기기 연결</button><button class="line" data-do="devices">연결된 기기</button>${window.ParlorApp ? '<button class="line" data-do="servers">서버 바꾸기</button>' : ''}`;
   }
+  // 넣은 파일을 써 보는 동안 아래에 뜬다. 정하기 전에는 리스를 이리저리 눌러 볼 수 있다
+  function trying() {
+    const t = $('try'), f = opt.trial != null && opt.files.find((x) => x.id === opt.ui);
+    t.hidden = !f;
+    if (f) t.firstElementChild.textContent = f.name;
+  }
+  $('try').onclick = (e) => {
+    const v = e.target.closest('button')?.dataset.try; if (!v) return;
+    api.set(v === '1' ? { trial: null } : { ui: opt.trial, trial: null });
+  };
   const back = (t) => `<header><button class="x" data-do="main" aria-label="뒤로"><svg viewBox="0 0 24 24"><path d="m14 6-6 6 6 6"/></svg></button><h2>${t}</h2></header>`;
   let tick = 0;
   async function pair() {
@@ -347,14 +428,18 @@
       box.innerHTML = back('연결된 기기') + list.map((d) => `<div class="row"><span>${esc(d.name)}${d.me ? ' <small>이 기기</small>' : ''}<small>${esc(new Date(d.at).toLocaleDateString('ko', { month: 'long', day: 'numeric' }))} 연결</small></span><button class="pill" data-cut="${d.id}">연결 끊기</button></div>`).join('');
     } catch { box.innerHTML = back('연결된 기기') + '<p class="err">목록을 받지 못했어요</p>'; }
   }
-  const open = () => { put(); main(); $('veil').hidden = false; box.scrollTop = 0; };
-  const close = () => { clearInterval(tick); $('veil').hidden = true; };
+  const open = () => { put(); main(); $('veil').hidden = false; $('gear').hidden = true; box.scrollTop = 0; };
+  const close = () => { clearInterval(tick); $('veil').hidden = true; gear(); };
   $('gear').onclick = open;
   $('veil').onclick = (e) => { if (e.target.id === 'veil') close(); };
   box.onclick = async (e) => {
     const b = e.target.closest('button'); if (!b) return;
     const d = b.dataset;
-    if (d.set) {
+    if (d.ui) {
+      if (d.ui === ui()) return;
+      const y = box.scrollTop; api.set({ ui: d.ui, trial: null }); main(); box.scrollTop = y;
+      box.querySelector('.card[aria-checked=true]')?.focus({ preventScroll: true });
+    } else if (d.set) {
       const [a, k] = d.set.split('.');
       api.set(k ? { on: { [k]: +d.v } } : { [a]: d.v });
       for (const s of b.parentElement.children) s.setAttribute('aria-checked', s === b);
@@ -367,12 +452,13 @@
     else if (d.do === 'pair') pair();
     else if (d.do === 'devices') devices();
     else if (d.do === 'servers') window.ParlorApp.home();
-    else if (d.do === 'bare') { api.set({ skin: null }); main(); }
+    else if (d.do === 'bare') { const id = ui(); api.set({ ui: 'dusk', trial: null, files: opt.files.filter((f) => f.id !== id) }); drop(id); main(); }
   };
   box.onchange = async (e) => {
     const f = e.target.files?.[0]; if (!f) return;
-    try { if (f.size > 3e6) throw new Error('3MB보다 작은 파일만 넣을 수 있어요'); api.set({ skin: readSkin(f.name, await f.text()) }); main(); }
+    try { if (f.size > 3e6) throw new Error('3MB보다 작은 파일만 넣을 수 있어요'); add(readSkin(f.name, await f.text())); if (opt.trial != null) close(); else main(); }
     catch (x) { const p = root.querySelector('.err'); p.textContent = x instanceof SyntaxError ? '파일을 읽지 못했어요. 내용이 깨져 있어요' : x.message; p.hidden = false; }
+    e.target.value = ''; // 같은 파일을 고쳐서 다시 넣을 수 있게
   };
 
   // 글이 써지는 동안에는 이미 이름표가 붙은 본문 안만 바뀐다. 그때는 다시 붙이지 않는다
@@ -387,11 +473,11 @@
       if (!big.length) return;
       // 메시지 안만 바뀌었으면 그 메시지에만 이름표를 다시 붙인다
       const at = new Set(big.map((o) => { const n = P.node(o.op === 'kids' ? o.p : o.i); return n?.nodeType === 1 ? n.closest('.risu-chat[data-chat-index]') : null; }));
-      if (any() && !at.has(null) && ![...at].some((m) => q('.risu-chat-menu, [role=menu]', m) || !m.hasAttribute('part'))) { for (const m of at) message(m); return; }
+      if (any() && !at.has(null) && ![...at].some((m) => q('.risu-chat-menu, [role=menu]', m) || !m.hasAttribute('part'))) { for (const m of at) say(m); return; }
     }
     tag(); dress(); gear();
   };
-  const api = { get opt() { return opt; }, set(o) { opt = { ...opt, ...o, on: { ...opt.on, ...o.on } }; save(); wear(); paint(); }, paint, open, close, kind: () => kind };
+  const api = { get opt() { return opt; }, set(o) { opt = { ...opt, ...o, on: { ...opt.on, ...o.on } }; save(); wear(); paint(); trying(); }, paint, open, close, kind: () => kind };
   P.view = api;
   addEventListener('resize', gear);
   // 안드로이드의 뒤로 가기: 우리 창이 떠 있으면 그것부터 닫는다

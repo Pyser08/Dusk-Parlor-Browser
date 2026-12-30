@@ -128,7 +128,13 @@
         clearTimeout(offTimer);
         const el = root.getElementById('off');
         if (!on) el.hidden = true;
-        else if (el.hidden) offTimer = setTimeout(() => { ensure(); el.hidden = false; }, 1500);
+        else if (el.hidden) offTimer = setTimeout(() => { ensure(); el.textContent = '다시 잇는 중'; el.hidden = false; }, 1500);
+      },
+      // 서버의 리스 화면이 죽어 다시 여는 동안. 새 화면이 오면 사라진다
+      revive(on) {
+        const el = root.getElementById('off');
+        if (!on) { if (el.textContent === '리스를 다시 여는 중') el.hidden = true; return; }
+        clearTimeout(offTimer); ensure(); el.textContent = '리스를 다시 여는 중'; el.hidden = false;
       },
       // 다른 폰이 이 탭을 가져갔을 때: 화면을 덮어 누르지 못하게 하고, 원하면 여기서 다시 연다.
       // 처음 접속 때 한 번: Dusk Atelier 설치 안내. 닫으면 다시 띄우지 않는다
@@ -608,6 +614,7 @@
     }
 
     function applySnap(op) {
+      if (key === 'top') UI.revive(false);
       nodes.clear();
       quit();
       const html = document.documentElement;
@@ -635,6 +642,7 @@
     function apply(op) {
       if (op.op === 'snap') return applySnap(op);
       if (op.op === 'frame') { links.set(op.key, { parent: doc, owner: op.owner }); return; }
+      if (op.op === 'revive') return UI.revive(true); // 서버의 리스 화면이 죽어 다시 여는 중
       if (op.op === 'dialog') return showDialog(op);
       if (op.op === 'file') return UI.file(op);
       if (op.op === 'duskhint') return UI.duskHint();

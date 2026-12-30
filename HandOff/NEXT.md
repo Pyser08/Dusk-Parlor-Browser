@@ -31,7 +31,7 @@ PARLOR_TARGET=http://127.0.0.1:7777 PARLOR_PROFILE=.parlor-profile-risubard npm 
 | `server/src/agent.js` | 서버 Chrome의 리스 안에서 화면 변화를 잡아 보냄. 그리기 끄기(`noPaint`), 달라진 곳만 보내기(`morph`) |
 | `server/src/mirror-server.mjs` | Chrome 조작, 폰과의 통신, 로그인, 리스로 넘기기, `/__parlor/stats` |
 | `server/client/mirror.js` | 폰에서 화면을 다시 그리고 입력을 보냄. 끊기면 다시 잇기 |
-| `server/client/view.js`, `view.css`, `sheet.css` | 새 화면. 리스 요소에 이름표를 붙이고 모양을 입힘([SKIN.md](SKIN.md)). 앱 화면 창(밝기, 글꼴, 화면 고르기, 스킨, 기기 연결) |
+| `server/client/view.js`, `view.css`(RisuAI·PocketRisu), `bard.css`(RisuBard), `sheet.css` | 새 화면. 리스 요소에 이름표를 붙이고 모양을 입힘([SKIN.md](SKIN.md)). UI 창(밝기, 글꼴, 화면 고르기, 스킨, 기기 연결) |
 | `server/src/pair.mjs`, `qr.mjs`, `pair-cli.mjs` | 8자리 코드, 연결된 기기, 인증서, 같은 와이파이에서 찾기, QR |
 | `server/src/exits.mjs`, `server/ports.cjs` | 이미 있는 출구 쓰기: 바깥 주소 배우기, 리스 포트 이어받기, 밖에서 온 요청 막기 |
 | `relay/relay.mjs`, `server/src/far.mjs` | 어디서든 연결: 중계, 중계에 나가서 기다리는 미러 쪽 |
@@ -60,14 +60,14 @@ PARLOR_TARGET=http://127.0.0.1:7777 PARLOR_PROFILE=.parlor-profile-risubard npm 
 - [ ] 처음 한 번 받는 글꼴 1.2MB 줄이기(앱에 넣어 두기 등). 두 번째부터는 받지 않아요.
 - [ ] 답변 도중 서버 Chrome이 죽어도 보낸 말은 잃지 않게 하기(지금은 그 턴이 통째로 사라짐, STATE.md)
 - [ ] 실제 기기 확인: 아이폰, 안드로이드, 윈도우(서버·디스플레이). 진짜 AI 모델로 메시지 보내기
-- [ ] **Dusk Atelier 배포 기다리는 중**: 켜고 약 95초 뒤에 리스를 2.3~2.4초 멈추게 하던 것은 Dusk Atelier 저장소의 `perf/startup-stall`에서 고쳤어요(커밋만, 배포 전). 배포해야 사용자 서버에 반영돼요.
+- [ ] **Dusk Atelier v2.8.7 효과 확인**: 켜고 약 95초 뒤에 리스를 2.3~2.4초 멈추게 하던 것을 고쳐 배포했어요(2026-12-30). 사용자 서버의 코어가 2.8.7로 저절로 바뀐 다음 `/__parlor/stats`의 '리스가 멈춘 때'에서 그 멈춤이 사라졌는지 봐요.
 - [ ] 중계로 이을 때(`Far.java`)도 도메인 이름을 기다리지 않게 하기. 지금은 바로 잇는 길(`Net.reach`)만 고쳤어요.
 - [ ] 진짜 폰에서 CPU·메모리를 직접 열기와 비교(가상 폰의 JS 메모리와 데이터 양, 여는 시간은 쟀음, STATE.md)
 
 끝난 것(2026-12-29): 새 화면(RisuAI·PocketRisu), QR·코드 연결, 안드로이드 앱, 폴더째 넣고 설치, 세 리스 호환표, 직접 열기와 데이터·시간 비교, 압축, 그림 줄이기.
 
 ## 알아 둘 것
-- 시험은 101건(미러 89, 중계 8, 출구 4)이고 맥에서 모두 통과해요. '파일 내보내기' 1건은 작업했던 리눅스 환경에서 파일 이름이 `download`로 나와 실패했어요(맥에서는 통과).
+- 시험은 103건(미러 91, 중계 8, 출구 4)이고 맥에서 모두 통과해요. '파일 내보내기' 1건은 작업했던 리눅스 환경에서 파일 이름이 `download`로 나와 실패했어요(맥에서는 통과).
 - 최신 PocketRisu·RisuAI 서버는 Node 22.6.0에서 뜨지 않았어요. 22.23.3에서는 떴어요.
 - Chrome은 스스로 찾아요. 다른 것을 쓰려면 `CHROME_BIN`을 정해요.
 - 앱 서명 열쇠는 저장소 밖 `~/.dusk-parlor/`(android.keystore, .pass)에 있어요. **잃어버리면 이미 깐 앱 위에 새 판을 덮어 깔 수 없으니** 따로 보관해야 해요. 저장소에 넣거나 내용을 보여 주지 않아요.

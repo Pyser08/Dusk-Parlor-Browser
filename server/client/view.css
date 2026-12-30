@@ -21,7 +21,13 @@ html[data-view] [data-s=wrap]{display:contents!important}
 html[data-view] :is(button,[role=button],[part=chat]):active{opacity:.6}
 html[data-view] :is(input,textarea,select):focus-visible{outline:2px solid var(--key)!important;outline-offset:-2px}
 
-/* ── 채팅 ── */
+/* UI와 상관없이 늘 */
+/* 화면 밖 말은 그리지 않다가 한가할 때 하나씩 그려 둔다(mirror.js의 warm). 그때 높이가 바뀌어도 읽던 자리가 밀리지 않으려면 overflow-anchor가 있어야 한다 */
+@supports (overflow-anchor:auto){.chat-message-container{content-visibility:auto;contain-intrinsic-size:auto 320px}.chat-message-container[data-warm]{content-visibility:visible}.default-chat-screen{overflow-anchor:auto!important}}
+/* 손가락으로 누르면 설명 풍선이 떠서 안 사라진다(미러는 서버에서 마우스로 누른다). 세 리스 모두 숨긴다 */
+@media (hover:none){[data-tippy-root]{display:none!important}}
+
+/* ── 채팅 ── */ /* 여기부터는 RisuAI와 PocketRisu만. RisuBard는 bard.css */
 [part=screen]:focus-visible{outline:0!important}
 [part=screen]{background:var(--bg)!important;padding-top:calc(72px + var(--sat));font-family:var(--ui)}
 html[data-view] :has(>[part=screen])::before,[part=settings]::before,[part=home]::before{content:'';position:absolute;z-index:0;left:0;right:0;top:0;height:min(62%,440px);background:var(--sky) center top/cover no-repeat;opacity:.62;pointer-events:none;-webkit-mask:linear-gradient(#000,transparent 92%);mask:linear-gradient(#000,transparent 92%)}
@@ -29,8 +35,6 @@ html[data-view] :has(>[part=screen]){background:var(--bg)!important}
 html[data-view] [data-bits-floating-content-wrapper]:has([data-tooltip-content]){display:none!important}
 html[data-view] :has(>[part=screen])>[part=screen]{background:none!important}
 [data-s=open]{left:0!important;top:calc(10px + var(--sat))!important;width:48px!important;height:44px!important;border:0!important;border-radius:0 24px 24px 0!important;background:var(--glass)!important;color:var(--fg)!important;box-shadow:0 4px 18px #0004;display:flex;align-items:center;justify-content:center;z-index:20}
-/* 화면 밖 말은 그리지 않다가 한가할 때 하나씩 그려 둔다(mirror.js의 warm). 그때 높이가 바뀌어도 읽던 자리가 밀리지 않으려면 overflow-anchor가 있어야 한다 */
-@supports (overflow-anchor:auto){.chat-message-container{content-visibility:auto;contain-intrinsic-size:auto 320px}.chat-message-container[data-warm]{content-visibility:visible}.default-chat-screen{overflow-anchor:auto!important}}
 [part=message]{display:grid!important;grid-template-columns:44px minmax(0,1fr) auto;grid-template-areas:'face name tools' '. model model' '. text text' '. edit edit';justify-content:stretch!important;align-items:center;gap:0 14px;max-width:712px!important;margin:0 auto!important;padding:14px 16px!important;border-top:0;position:relative;background:none!important}
 [part=message]>*{color:var(--fg)}
 [part=message] [data-s=face]{grid-area:face;width:44px!important;height:44px!important;min-width:0!important;border-radius:16px!important;overflow:hidden;background-size:cover!important;background-position:center!important;box-shadow:0 0 0 2px var(--bg),0 0 0 4px color-mix(in oklab,var(--key) 60%,transparent)!important;margin:0!important;object-fit:cover}
@@ -130,7 +134,7 @@ html[data-talk=msgr] mark[risu-mark^=quote]{color:var(--fg)!important}
 :is([part=page],[part=panel],[part=window]) div.border:is(:has(>textarea),:has(>div>textarea)) *{border-color:transparent!important}
 :is([part=page],[part=panel],[part=window]) div.border>textarea,:is([part=page],[part=panel],[part=window]) div.border>div>textarea{background:none!important;border-radius:0!important}
 :is([part=page],[part=panel],[part=window]) :is(label,.risu-check):has(>input[type=checkbox]){min-height:44px}
-.risu-check-box{width:26px!important;height:26px!important;min-width:26px!important;border:0!important;border-radius:9px!important;background:var(--line)!important;color:transparent}.risu-check-box:is([class*=bg-darkborderc]){background:var(--key)!important;color:var(--on)!important}
+html[data-view] .risu-check-box{width:26px!important;height:26px!important;min-width:26px!important;border:0!important;border-radius:9px!important;background:var(--line)!important;color:transparent}html[data-view] .risu-check-box:is([class*=bg-darkborderc]){background:var(--key)!important;color:var(--on)!important}
 [data-view] [data-slot=select-trigger]{min-height:44px!important;border:0!important;background:var(--line)!important}
 /* 이어진 알약 탭 */
 :is([part=page],[part=window]) [data-s=tabs]{display:flex;width:100%;padding:4px!important;gap:0!important;margin:0 0 16px!important;border:0!important;border-radius:26px!important;background:var(--line)!important;overflow-x:auto;flex:none}
@@ -150,5 +154,3 @@ html[data-talk=msgr] mark[risu-mark^=quote]{color:var(--fg)!important}
 
 /* ── 처음 화면 ── */
 [part=home]{position:relative;background:var(--bg)!important}
-/* 손가락으로 누르면 설명 풍선이 떠서 안 사라진다(미러는 서버에서 마우스로 누른다). 세 리스 모두 숨긴다 */
-@media (hover:none){[data-tippy-root]{display:none!important}}

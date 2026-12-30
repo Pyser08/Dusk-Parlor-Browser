@@ -1598,3 +1598,72 @@ test('기억은 앱을 다시 켜도 남되, 입력칸의 값과 대화는 남�
   await waitFor(`document.querySelector('.panel .key')?.value === '비밀-열쇠'`);
   await mirror.evaluate(`document.querySelector('#gx').remove()`);
 });
+
+test('서버의 리스 화면이 메모리 부족 등으로 죽으면 스스로 다시 열고, 기다리던 입력이 뒤를 막지 않음', async () => {
+  const pill = `(() => { const e = document.querySelector('#__parlor-ui')?.shadowRoot.getElementById('off'); return e && !e.hidden ? e.textContent : ''; })()`;
+  await waitFor(`/^count:/.test(document.querySelector('#b')?.textContent)`);
+  await tap('#b');
+  await waitFor(`document.querySelector('#b').textContent !== 'count:0'`);
+  await evalOn(`window.PILL = ''; window.PT = setInterval(() => { PILL = ${pill} || PILL; }, 20); 1`);
+  const hang = mirror.evaluate('new Promise(() => {})').then(() => '끝남', () => '실패로 끝남'); // 죽을 때 답을 기다리던 명령
+  mirror.page.send('Page.crash').catch(() => {});
+  assert.equal(await Promise.race([hang, nap(5000).then(() => '안 끝남')]), '실패로 끝남');
+  await waitFor(`document.querySelector('#b')?.textContent === 'count:0'`, 15000); // 새로 열린 화면
+  assert.equal(await evalOn('clearInterval(PT); PILL'), '리스를 다시 여는 중');
+  assert.equal(await evalOn(pill), '');
+  await tap('#b');
+  await waitFor(`document.querySelector('#b').textContent === 'count:1'`);
+});
+
+test('UI 창: 기본과 Dusk UI를 고르고, 파일을 넣으면 써 본 뒤 정하며, 정하지 않고 다시 켜면 쓰던 것으로 돌아감', async () => {
+  const sh = `document.getElementById('__parlor-view').shadowRoot`;
+  const look = `(document.documentElement.dataset.view || '원래') + ' ' + getComputedStyle(document.documentElement).getPropertyValue('--key').trim()`;
+  const hit = (sel) => evalOn(`${sh}.querySelector(${JSON.stringify(sel)}).click(); 1`);
+  const put = (name, text) => evalOn(`(() => { const i = ${sh}.querySelector('input[type=file]'); const d = new DataTransfer(); d.items.add(new File([${JSON.stringify(text)}], ${JSON.stringify(name)})); i.files = d.files; i.dispatchEvent(new Event('change', { bubbles: true })); return 1; })()`);
+  // 리스의 설정 화면을 흉내 낸다. title이 리스 종류를, 닫기 단추가 UI 단추의 자리를 정한다
+  const act = (title, inner) => mirror.evaluate(`document.title = ${JSON.stringify(title)}; document.getElementById('ui-fx')?.remove(); document.body.insertAdjacentHTML('beforeend', ${JSON.stringify(`<div id="ui-fx" style="position:fixed;inset:0">${inner}</div>`)}); 1`);
+  await act('RisuAI', '<div id="app"><main><div class="rs-setting-cont"><div class="rs-setting-cont-3" style="width:300px;height:300px">설정</div><button style="position:absolute;right:10px;top:10px;width:44px;height:44px"><svg class="lucide-circle-x" width="20" height="20"></svg></button></div></main></div>');
+  await waitFor(`!!document.querySelector('#ui-fx .lucide-circle-x')`);
+  await evalOn(`localStorage.removeItem('parlor-view'); location.reload(); 1`).catch(() => {});
+  await waitFor(`!!window.Parlor?.view && !${sh}.getElementById('gear').hidden`, 15000);
+  assert.equal(await evalOn(look), 'ai #b9a8ff'); // RisuAI는 처음부터 Dusk UI
+  await hit('#gear');
+  await hit('[data-ui=base]');
+  assert.equal(await evalOn(look), '원래 ');
+  assert.equal(await evalOn(`!!${sh}.querySelector('[data-set=tone]')`), false); // 기본에서는 Dusk UI의 고르기를 안 보인다
+  await hit('[data-ui=dusk]');
+  await put('나무.json', JSON.stringify({ name: '나무 <b>', vars: { '--key': '#ffb454' }, css: '@import url(https://x.test/a.css); .q{background:url(https://x.test/p.png)}' }));
+  await waitFor(`${look} === 'ai #ffb454'`);
+  assert.equal(await evalOn(`!${sh}.getElementById('try').hidden && ${sh}.querySelector('#try span').textContent`), '나무 <b>');
+  assert.equal(await evalOn(`[...document.adoptedStyleSheets].some((x) => [...x.cssRules].some((r) => /x\\.test/.test(r.cssText)))`), false); // 바깥 주소는 부르지 않는다
+  await evalOn('location.reload(); 1').catch(() => {});
+  await waitFor(`!!window.Parlor?.view && ${look} === 'ai #b9a8ff'`, 15000); // 정하지 않았으니 되돌아간다
+  await waitFor(`!${sh}.getElementById('gear').hidden`);
+  await hit('#gear');
+  const id = await evalOn(`Parlor.view.opt.files[0].id`);
+  await put('나무.json', JSON.stringify({ name: '나무 <b>', vars: { '--key': '#ff0000' }, css: '.q{color:red}' })); // 고쳐서 다시 넣으면 같은 것을 바꾼다
+  await waitFor(`${look} === 'ai #ff0000'`);
+  assert.deepEqual(await evalOn(`Parlor.view.opt.files.map((f) => f.id)`), [id]);
+  await hit('[data-try="1"]');
+  await evalOn('location.reload(); 1').catch(() => {});
+  await waitFor(`!!window.Parlor?.view && ${look} === 'ai #ff0000' && !${sh}.getElementById('gear').hidden`, 15000);
+  await hit('#gear');
+  await put('빈.css', '아무것도 아님');
+  await waitFor(`!${sh}.querySelector('.err').hidden`);
+  assert.equal(await evalOn(`Parlor.view.opt.files.length`), 1);
+  await hit('[data-do=bare]');
+  assert.deepEqual(await evalOn(`[Parlor.view.opt.files.length, Object.keys(localStorage).filter((k) => k.startsWith('parlor-view:')).length]`), [0, 0]);
+  // RisuBard: 처음에는 원래 화면, 닫기(X)가 없는 설정 목록에서도 단추가 나오고 Dusk UI를 고를 수 있다
+  await act('RisuBard', '<div id="app"><main data-skin-part="app-shell"><div class="settings-workspace"><nav data-settings-navigation style="width:300px;height:300px"><button data-settings-close style="height:44px">앱으로 돌아가기</button></nav></div></main></div>');
+  await evalOn(`localStorage.removeItem('parlor-view'); location.reload(); 1`).catch(() => {});
+  await waitFor(`!!window.Parlor?.view && !${sh}.getElementById('gear').hidden`, 15000);
+  assert.equal(await evalOn(look), '원래 ');
+  await hit('#gear');
+  await hit('[data-ui=dusk]');
+  assert.equal(await evalOn(look), 'bard #b9a8ff');
+  assert.equal(await evalOn(`document.querySelector('.settings-workspace').getAttribute('part')`), 'settings');
+  await hit('[data-ui=base]');
+  assert.equal(await evalOn(`document.querySelectorAll('[part]').length`), 0);
+  await mirror.evaluate(`document.getElementById('ui-fx').remove(); document.title = 'x'; 1`);
+});
+

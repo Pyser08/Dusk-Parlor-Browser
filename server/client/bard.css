@@ -1,0 +1,85 @@
+/* RisuBard에 입히는 Dusk UI. 자리는 원래 화면 그대로 두고 색과 모양만 바꾼다. 위키 화면은 색만 따라온다. */
+/* 리스바드가 스킨용으로 붙여 둔 data-skin-part에 기대므로 리스바드가 바뀌어도 덜 깨진다 */
+html[data-view]:not([data-tone=risu]){--risu-theme-accenttext:var(--on)!important;--risu-theme-darkbutton:var(--line)!important;--risu-theme-binding:color-mix(in oklab,var(--key) 24%,var(--bg))!important;--risu-theme-binding-text:var(--fg)!important;--risu-theme-binding-border:transparent!important;--risu-theme-overlay:var(--dim)!important}
+html[data-view][data-tone=light]{--risu-theme-warning:#8a5300!important;--risu-theme-warning-bg:#fff2d2!important;--risu-theme-warning-border:#e8c67a!important;--risu-theme-danger:#b3261e!important;--risu-theme-danger-bg:#fde8e6!important;--risu-theme-danger-border:#eab1ac!important;--risu-theme-info:#1b56a8!important;--risu-theme-info-bg:#e5effd!important;--risu-theme-info-border:#aac8f0!important;--risu-theme-success:#15693f!important;--risu-theme-success-bg:#e0f5e9!important;--risu-theme-success-border:#9fd6b9!important;--risu-theme-secondary:#5a3fc0!important;--risu-theme-secondary-bg:#eee9fd!important;--risu-theme-secondary-border:#c8baf3!important}
+html[data-view]{--risu-font-ui:var(--ui)!important;--radius-2xl:26px;--radius-3xl:28px;--risu-radius-sm:10px!important;--risu-radius-md:16px!important;--risu-radius-lg:20px!important;--risu-radius-2xl:26px!important;--risu-radius-3xl:28px!important}
+
+/* ── 채팅 ── */
+html[data-view] :has(>[part=screen]){background:var(--bg)!important}
+html[data-view] :has(>[part=screen])::before,[part=settings]::before,[part=home]::before{content:'';position:absolute;z-index:0;left:0;right:0;top:0;height:min(62%,440px);background:var(--sky) center top/cover no-repeat;opacity:.62;pointer-events:none;-webkit-mask:linear-gradient(#000 20%,transparent);mask:linear-gradient(#000 20%,transparent)}
+[part=screen]{background:none!important;font-family:var(--ui)}[part=screen]:focus-visible{outline:0!important}
+[data-s=open]{width:48px!important;height:44px!important;border:0!important;border-radius:0 24px 24px 0!important;background:var(--glass)!important;color:var(--fg)!important;box-shadow:0 4px 18px #0004;display:flex;align-items:center;justify-content:center}
+[part=message]{background:none!important}[part=message]>div{padding:10px 0!important;background:none!important}
+[part=message] [data-skin-part=message-card]{max-width:712px!important;margin-inline:auto!important;padding-inline:18px!important;background:none!important;border:0!important;box-shadow:none!important}
+[part=message] [data-s=head]{margin-bottom:10px!important;gap:12px!important}
+[part=message] [data-s=face]{width:44px!important;height:44px!important;min-width:44px!important;border-radius:16px!important;background-size:cover!important;background-position:center!important;box-shadow:0 0 0 2px var(--bg),0 0 0 4px color-mix(in oklab,var(--key) 60%,transparent)!important}
+[part=message] [data-s=name]{order:1;min-width:0;flex:1;font:700 17px/1.3 var(--ui)!important;color:var(--fg)!important}
+[part=message] [data-s=turn]{order:2;border:0!important;background:var(--line)!important;color:var(--soft)!important;font-size:13px!important}
+[part=message] [data-s=foot] [data-s=turn]{order:0;background:none!important}
+[part=message] [data-s=text]{display:block;max-width:100%!important;font-family:var(--read)!important;font-size:calc(17.5px*var(--zoom,1))!important;line-height:1.72!important;color:var(--fg);overflow-wrap:anywhere}
+html[data-font=ui] [part=message] [data-s=text]{font-family:var(--ui)!important}html[data-font=risu] [part=message] [data-s=text]{font-family:inherit!important}
+[part=message] [data-s=text] :is([data-painter-body],p,li,blockquote,em,strong,mark,q){font-family:inherit!important;font-size:inherit;line-height:inherit}[part=message] [data-s=text] p{margin:0 0 .85em}[part=message] [data-s=text] p:last-child{margin-bottom:0}
+[part=message] [data-s=text] :is(em,i){font-style:normal}[part=message] [data-s=text] img{border-radius:20px;max-width:100%;height:auto}
+[part=message] [data-s=edit]{min-height:132px;border:0!important;border-radius:20px!important;background:var(--line)!important;padding:14px 16px!important;font:16px/1.6 var(--ui)!important;color:var(--fg)!important}
+html[data-android][data-font=read] [data-s=text] :is(strong,b){-webkit-text-stroke:.45px currentColor}
+/* 아래 줄: 원래는 두 줄이던 턴·모델과 단추를 한 줄로 */
+[part=message] [data-s=foot]{flex-wrap:nowrap!important;gap:8px;padding-top:4px!important;border:0!important;color:var(--soft)!important}
+[part=message] [data-s=foot]>:last-child{width:auto!important;flex:none}[part=message] [data-s=foot]>:first-child{flex:0 1 auto;overflow:hidden}
+[part=message] [data-s=model]{margin:0!important;font-size:13px!important;color:var(--soft)!important;border:0!important}[part=message] [data-s=tools] svg{width:19px;height:19px}
+/* 내 말은 오른쪽 말풍선 */
+[part=message][data-skin-role=user] [data-s=head]{display:none!important}
+[part=message][data-skin-role=user] [data-s=text]{width:fit-content!important;max-width:86%!important;margin:0 0 0 auto!important;background:var(--mine);border-radius:var(--r);padding:12px 18px!important}
+[part=message][data-skin-role=user] :has(>[data-s=text]){margin-bottom:0!important}[part=message][data-skin-role=user] [data-s=foot]{justify-content:flex-end!important;padding-top:0!important}
+html[data-talk=msgr] [part=message][data-skin-role=user] [data-s=text]{background:var(--key);color:var(--on);--FontColorItalic:var(--on)!important;--FontColorStandard:var(--on)!important}
+html[data-talk=msgr] [part=message]:not([data-skin-role=user]) [data-s=text] p:has(mark[risu-mark^=quote]){background:var(--ball);border-radius:var(--r);padding:10px 16px;width:fit-content;max-width:92%;line-height:1.5}
+html[data-talk=msgr] mark[risu-mark^=quote]{color:var(--fg)!important}
+/* 입력칸 */
+[part=dock]{background:linear-gradient(transparent,var(--bg) 42%)!important;padding-bottom:calc(10px + var(--sab))!important}
+[part=dock] [data-chat-file-shortcuts]{border:0!important;background:var(--glass)!important;box-shadow:0 4px 18px #0004;color:var(--fg)!important}[part=dock] [data-chat-jump-trigger]{border:0!important;background:var(--line)!important}
+[part=composer]{border:0!important;border-radius:28px!important;background:var(--glass)!important;padding:6px!important;box-shadow:0 10px 34px #0005!important;margin-top:8px}
+[part=composer]:focus-within{box-shadow:0 0 0 2px var(--key),0 10px 34px #0005!important}
+[part=composer] textarea{font:16px/24px var(--ui)!important;color:var(--fg)!important}[part=composer] textarea:focus-visible{outline:0!important}[part=composer] textarea::placeholder{color:var(--soft)!important;opacity:1;white-space:nowrap}
+[part=composer] [data-s=send]{background:var(--key)!important;color:var(--on)!important;border-radius:20px!important}[part=composer] [data-s=send] *{border-color:var(--on)}
+[part=jump]{border:0!important;border-radius:20px!important;background:var(--glass)!important;box-shadow:0 4px 18px #0005}
+
+/* ── 옆 막대 ── */
+[part=rail]{background:var(--side)!important;border:0!important}[part=rail] *{border-color:var(--line)!important}
+[part=rail] button,[part=rail] img,[part=rail] :is([data-skin-part=rail-icon],[data-char-id]){border-radius:18px!important}
+[part=rail] button{border:0!important;box-shadow:none!important}[part=rail] button:not(:has(img)){background:var(--line)!important;color:var(--fg)!important}
+[part=rail] button[data-sidebar-options]{background:var(--key)!important;color:var(--on)!important}
+[part=rail] button[data-sidebar-new-character]{background:none!important;border:1.5px solid var(--soft)!important}
+[part=rail] [data-skin-part=rail-icon]{border:0!important;box-shadow:none!important}[part=rail] [data-skin-part=rail-icon][data-skin-state=active]{box-shadow:0 0 0 3px var(--side),0 0 0 5px var(--key)!important}
+[part=panel]{background:var(--side)!important;color:var(--fg)}
+[part=panel]::before{content:'';position:absolute;left:0;top:0;right:0;height:220px;background:var(--sky) center top/cover no-repeat;opacity:.3;pointer-events:none;-webkit-mask:linear-gradient(#000,transparent 92%);mask:linear-gradient(#000,transparent 92%)}
+[part=panel]>*{position:relative}
+[part=panel] [data-character-workspace-header]{border:0!important}[part=panel] [data-character-title]{font-size:18px}
+[part=panel] [data-character-config-navigation]{background:var(--line)!important;border:0!important;border-radius:22px!important;box-shadow:none!important}
+[part=panel] .character-toolbar-button{border:0!important;border-radius:14px!important;box-shadow:none!important}[part=panel] .character-toolbar-button.is-active{background:var(--key)!important;color:var(--on)!important}
+[part=panel] [data-chat-list-disclosure]>div{border:0!important;border-radius:20px!important;background:var(--line)!important}
+[part=panel] :is([data-skin-part=button],[data-skin-part=input],.persona-thumb){border:0!important;box-shadow:none!important}
+[part=panel] [data-risu-chat-idx]{border:0!important;border-radius:16px!important}
+
+/* ── 설정 ── */
+[part=settings]{background:var(--bg)!important}[part=settings]::before{height:280px;opacity:.42}[part=settings]>*{position:relative;background:none!important}
+[part=list]{background:none!important;border:0!important;padding-inline:14px!important}
+[part=list] button{border:0!important;color:var(--fg)!important}
+[part=list] [data-settings-close]{min-height:44px;font-weight:600}
+[part=list] [data-settings-search]{min-height:46px;border-radius:23px!important;background:var(--line)!important;color:var(--soft)!important}
+[part=list] h2{color:var(--soft)!important;font-size:13px!important}
+[part=list] section button{min-height:48px;border-radius:18px!important;font-size:16px!important;background:none!important}[part=list] section button svg{color:var(--key);width:20px;height:20px}
+[part=list] section button:is([aria-current=page],:active){background:var(--line)!important}
+[part=page]{background:none!important}[part=page]>header{background:none!important;border:0!important}
+[part=page] h1{font:700 24px/1.35 var(--ui)!important}
+[part=page] [data-settings-page-body]{border:0!important;background:none!important}
+[part=page] [data-settings-group]{border:0!important;border-radius:24px!important;background:color-mix(in oklab,var(--up) 62%,transparent)!important;box-shadow:none!important}
+[part=page] [data-settings-preset-header]{border:0!important;border-radius:22px!important;background:var(--line)!important}
+[part=page] [data-skin-part=tabs]{border:0!important;border-radius:26px!important;background:var(--line)!important;box-shadow:none!important}
+[part=page] [data-skin-part=tab]{border:0!important;border-radius:22px!important;background:none!important;color:var(--soft)!important;box-shadow:none!important}[part=page] [data-skin-part=tab][data-skin-state=active]{background:var(--key)!important;color:var(--on)!important}
+[part=page] :is([data-skin-part=input],[data-skin-part=button]){border-color:transparent!important;box-shadow:none!important}[part=page] [data-skin-part=input]{background:var(--line)!important}
+
+/* ── 메뉴와 창: 자리는 리스바드가 정한 대로 ── */
+[data-skin-part=menu]{background:var(--glass)!important;border:0!important;border-radius:22px!important;box-shadow:0 14px 44px #0007!important}[data-skin-part=menu] [role^=menuitem]{border-radius:16px!important}[data-skin-part=menu] :is(svg,[data-solar-icon]){color:var(--key)}html[data-view] [data-skin-part=menu]{--text-sm:14px;--text-xs:12px}
+[data-skin-part=modal]{background:var(--glass)!important;border:0!important;border-radius:28px!important;box-shadow:0 14px 44px #0007!important}
+
+/* ── 처음 화면 ── */
+[part=home]{position:relative;background:var(--bg)!important}[part=home]>*{position:relative}

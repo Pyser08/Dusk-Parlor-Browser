@@ -25,18 +25,23 @@ export class CDP {
         for (const h of this.handlers) h(m);
       }
     };
-    ws.onclose = () => {
-      for (const p of this.pending.values()) p.rej(new Error('CDP 연결이 닫힘'));
-      this.pending.clear();
-    };
+    this.gone = new Promise((r) => { // Chrome이 꺼지면 끝난다
+      ws.onclose = () => { this.drop(null, 'CDP 연결이 닫힘'); r(); };
+    });
   }
 
   send(method, params = {}, sessionId) {
+    if (this.ws.readyState !== 1) return Promise.reject(new Error(method + ': Chrome이 꺼져 있음')); // 안 막으면 답을 끝없이 기다린다
     const id = ++this.seq;
     const msg = { id, method, params };
     if (sessionId) msg.sessionId = sessionId;
     this.ws.send(JSON.stringify(msg));
-    return new Promise((res, rej) => this.pending.set(id, { res, rej, method }));
+    return new Promise((res, rej) => this.pending.set(id, { res, rej, method, sessionId }));
+  }
+
+  // 답이 올 수 없게 된 명령을 끝낸다. 화면이 죽으면 그 화면(sessionId)에 보낸 것에는 답이 오지 않는다
+  drop(sessionId, why) {
+    for (const [id, p] of this.pending) if (!sessionId || p.sessionId === sessionId) { this.pending.delete(id); p.rej(new Error(`${p.method}: ${why}`)); }
   }
 
   on(fn) {

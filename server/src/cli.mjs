@@ -31,24 +31,36 @@ const opts = {
 
 // 미러를 켜지 못하면(Chrome이 안 뜨는 등) 리스로 넘기기만 하는 대체 서버로 포트를 지키고 1분마다 다시 시도한다.
 // 이 포트가 원래 리스 포트이므로, 그냥 죽으면 리스까지 끊긴다.
-let m = null, fb = null;
-for (;;) {
-  try {
-    if (fb) { await fb.close(); fb = null; }
-    m = await startMirror(opts);
-    break;
-  } catch (e) {
-    console.error('[parlor] 미러를 켜지 못했어요(리스는 그대로 넘겨요, 1분 뒤 다시 시도):', e?.message || e);
-    if (!fb) fb = await startFallback({ ...opts, reason: e?.message || e }).catch((e2) => { console.error('[parlor] 대체 서버도 못 켰어요:', e2.message); return null; });
-    await new Promise((r) => setTimeout(r, 60000));
+let m = null, fb = null, stopping = false;
+async function up() {
+  for (;;) {
+    try {
+      if (fb) { await fb.close(); fb = null; }
+      m = await startMirror(opts);
+      break;
+    } catch (e) {
+      console.error('[parlor] 미러를 켜지 못했어요(리스는 그대로 넘겨요, 1분 뒤 다시 시도):', e?.message || e);
+      if (!fb) fb = await startFallback({ ...opts, reason: e?.message || e }).catch((e2) => { console.error('[parlor] 대체 서버도 못 켰어요:', e2.message); return null; });
+      await new Promise((r) => setTimeout(r, 60000));
+    }
   }
+  // Chrome이 통째로 꺼지면(메모리 부족으로 컴퓨터가 끄는 일이 있다) 미러를 처음부터 다시 켠다
+  const at = Date.now();
+  m.gone.then(async () => {
+    if (stopping) return;
+    console.error('[parlor] Chrome이 꺼져서 다시 켜요');
+    await m.close().catch(() => {});
+    if (Date.now() - at < 60000) await new Promise((r) => setTimeout(r, 20000)); // 켜자마자 꺼지는 일이 이어지지 않게
+    await up();
+  });
 }
+await up();
 for (const u of m.exits.web) console.log(`[parlor] 집 밖에서도 들어올 수 있어요(${u})`);
 if (m.far) console.log(`[parlor] 집 밖에서도 들어올 수 있어요(중계 ${m.far.url})`);
 console.log(`[parlor] ${target} 미러 중 → http://<서버>:${m.port}/__parlor/`);
 // 아직 연결한 기기가 없으면 바로 QR을 보여 준다. 나중에는 node src/pair-cli.mjs
 if (!m.devices) show(m.newCode());
 
-const stop = async () => { await m.close(); process.exit(0); };
+const stop = async () => { stopping = true; await m.close(); process.exit(0); };
 process.on('SIGINT', stop);
 process.on('SIGTERM', stop);
