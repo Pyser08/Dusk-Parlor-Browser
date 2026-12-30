@@ -862,6 +862,21 @@ test('화면 밖 그림은 받지 않고 서버가 미리 줄여 두며, 다음�
   await mirror.evaluate(`document.querySelector('#wm').remove()`);
 });
 
+test('뒤에 있는 동안 잇기에 실패했어도 돌아오면 쉬지 않고 바로 이음', async () => {
+  // 안드로이드는 앱이 뒤로 가면 인터넷을 끊는다. CUT이면 새로 잇는 것이 모두 실패한다
+  const { identifier } = await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => { const E = EventSource; window.ES = []; window.EventSource = class extends E {
+    constructor(u) { super(window.CUT ? '/__parlor/none' : u); ES.push(this); this.addEventListener('hello', () => { ES.ok = performance.now(); }); } }; })()` });
+  await tab.send('Page.reload');
+  await waitFor(`!!document.querySelector('#b') && ES.ok > 0`);
+  await evalOn(`window.CUT = true; ES.ok = 0; ES.at(-1).dispatchEvent(new Event('error')); 1`);
+  await waitFor('ES.length >= 6'); // 여러 번 실패해 1초씩 쉬는 중
+  const took = await evalOn(`(async () => { window.CUT = false; const t = performance.now(); document.dispatchEvent(new Event('visibilitychange')); while (!ES.ok && performance.now() - t < 3000) await new Promise((r) => setTimeout(r, 5)); return ES.ok ? ES.ok - t : -1; })()`);
+  assert.ok(took >= 0 && took < 300, `돌아온 뒤 ${Math.round(took)}ms`);
+  await tab.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+  await tab.send('Page.reload');
+  await waitFor(`!!document.querySelector('#b')`);
+});
+
 test('서버가 새로워지면 떠 있던 화면도 저절로 새로 열림', async () => {
   await tab.send('Page.reload');
   await waitFor(`!!document.querySelector('#b')`);

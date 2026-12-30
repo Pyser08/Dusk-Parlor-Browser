@@ -922,18 +922,17 @@
   // 끊기면 같은 sid로 다시 붙고, 붙을 때마다 서버가 전체 화면을 다시 보낸다.
   // 그 사이 다른 폰이 탭을 가져갔으면 서버가 bye를 보내고, 그때는 다시 붙지 않는다.
   let es = null, seen = Date.now(), gone = false, wait = 0;
-  let tell = 0, fails = 0;
+  let tell = 0, fails = 0, linked = false; // linked: 지금 줄기로 서버의 답을 받았는지
   const ver = /[?&]v=([\w-]+)/.exec(document.currentScript?.src || '')?.[1]; // 이 화면 코드의 판
   const again = (ms) => {
-    es?.close(); es = null; line.abort(); line = new AbortController();
+    es?.close(); es = null; linked = false; line.abort(); line = new AbortController();
     if (gone) return;
     // 금방 다시 이어지면 알리지 않는다
     tell ||= setTimeout(() => UI.offline(true), 900);
     clearTimeout(wait);
-    // 막 깨어난 화면에서는 0초 예약도 1초 가까이 밀린다. 바로 이을 것은 예약하지 않는다
     if (ms) wait = setTimeout(connect, ms); else connect();
   };
-  const back = () => { clearTimeout(tell); tell = 0; fails = 0; UI.offline(false); };
+  const back = () => { clearTimeout(tell); tell = 0; fails = 0; linked = true; UI.offline(false); };
   const connect = () => {
     seen = Date.now();
     const e = (es = new EventSource('/__parlor/stream?v=2' + (sid ? '&sid=' + encodeURIComponent(sid) : '')));
@@ -960,11 +959,12 @@
       if (e !== es) return;
       // 화면 코드는 폰에 둔 것이라, 이 기기의 연결이 끊겼는지는 여기서 안다 → 새로 열면 연결 화면이 나온다
       if (fails === 1) fetch('/__parlor/alive', { method: 'POST', headers: H() }).then((r) => { if (r.status === 401) location.reload(); }).catch(() => {});
-      again(fails++ ? 1000 : 0);
+      again([0, 250, 500][fails++] ?? 1000);
     };
   };
   // 폰이나 서버가 잠들었다 깨면 끊긴 줄도 모르고 옛 화면에 머문다. 화면을 다시 켰을 때 신호(15초마다)를 놓쳤으면 묻지 않고 바로 새로 잇고,
-  // 방금까지 신호가 왔으면 물어보고 답이 없을 때만 새로 잇는다.
+  // 방금까지 신호가 왔으면 물어보고 답이 없을 때만 새로 잇는다. 안드로이드는 앱이 뒤로 가면 5초 뒤에 인터넷을 끊어서, 그사이 잇기에 실패해
+  // 쉬는 중일 수 있다(linked가 거짓). 그때도 기다리지 않고 바로 잇는다.
   let asking = false;
   const check = async () => {
     if (gone || !es || !sid || asking) return;
@@ -979,7 +979,7 @@
   };
   setInterval(() => { if (!document.hidden && Date.now() - seen > 35000) again(0); }, 5000);
   // 다른 기기가 가져간 화면도, 이 기기를 다시 켜면 묻지 않고 이어받는다
-  document.addEventListener('visibilitychange', () => { if (document.hidden) return; if (gone) location.reload(); else if (Date.now() - seen > 17000) again(0); else check(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) return; if (gone) location.reload(); else if (!linked || Date.now() - seen > 17000) { fails = 0; again(0); } else check(); });
   addEventListener('online', check);
   stale = check;
   connect();

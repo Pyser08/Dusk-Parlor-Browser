@@ -21,6 +21,7 @@ import java.io.*;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.*;
+import java.util.concurrent.*;
 import java.util.regex.*;
 import org.json.*;
 
@@ -42,14 +43,14 @@ public final class Main extends Activity {
     root = new FrameLayout(this); root.setBackgroundColor(BG); setContentView(root);
     ConnectivityManager cm = getSystemService(ConnectivityManager.class);
     watch = new ConnectivityManager.NetworkCallback() {
-      @Override public void onAvailable(Network n) { runOnUiThread(() -> { boolean changed = last != null && !last.equals(n); last = n; if (page.equals("fail") && now != null) open(now); else if (changed && tunnel != null) tunnel.reset(); }); }
+      @Override public void onAvailable(Network n) { runOnUiThread(() -> { boolean changed = last != null && !last.equals(n); last = n; if (page.equals("fail") && now != null) open(now); else if (changed && tunnel != null) { if (front) tunnel.wake(); else tunnel.reset(); } }); }
     };
     cm.registerDefaultNetworkCallback(watch);
     JSONObject s = byId(box.getString("last", ""));
     if (s != null) open(s); else home();
   }
   @Override protected void onStop() { super.onStop(); front = false; left = SystemClock.elapsedRealtime(); if (scan != null) home(); }
-  @Override protected void onStart() { super.onStart(); front = true; if (page.equals("fail") && now != null) open(now); else if (left > 0 && SystemClock.elapsedRealtime() - left > 60000 && tunnel != null) tunnel.reset(); }
+  @Override protected void onStart() { super.onStart(); front = true; if (page.equals("fail") && now != null) open(now); else if (left > 0 && SystemClock.elapsedRealtime() - left > 60000 && tunnel != null) tunnel.wake(); }
   @Override protected void onDestroy() {
     getSystemService(ConnectivityManager.class).unregisterNetworkCallback(watch);
     leave(); super.onDestroy();
@@ -102,7 +103,9 @@ public final class Main extends Activity {
     page = name; turn++;
     if (scan != null) { scan.stop(); scan = null; }
     if (!name.equals("web") && !name.equals("wait") && !name.equals("fail")) leave();
-    root.removeAllViews(); root.addView(v, new FrameLayout.LayoutParams(-1, -1));
+    // 이미 놓인 화면(안내 뒤에서 준비한 웹 화면)은 그대로 두고 나머지만 치운다. 뗐다 붙이면 깜빡인다
+    for (int i = root.getChildCount() - 1; i >= 0; i--) if (root.getChildAt(i) != v) root.removeViewAt(i);
+    if (v.getParent() == null) root.addView(v, new FrameLayout.LayoutParams(-1, -1));
     bars(BG, false);
     View f = getCurrentFocus(); if (f == null) ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(root.getWindowToken(), 0);
   }
@@ -262,24 +265,32 @@ public final class Main extends Activity {
   // ── 리스 열기 ──
   private void open(JSONObject s) {
     leave(); now = s; box.edit().putString("last", s.optString("id")).apply();
-    wait(s.optString("name")); int mine = turn;
-    boolean near = near();
-    Net.POOL.execute(() -> {
-      String good = Net.seek(ways(s), s.optString("pin"), s.optString("far"), near, 2500);
-      runOnUiThread(() -> { if (turn == mine) enter(s, good); });
-    });
+    wait(s.optString("name")); boolean near = near();
+    FutureTask<String> way = new FutureTask<>(() -> Net.seek(ways(s), s.optString("pin"), s.optString("far"), near, 2500));
+    Net.POOL.execute(way); enter(s, way);
   }
   /** 아는 길들: 집 안 주소와 열어 둔 포트, 도메인 */
   private static List<String> ways(JSONObject s) { List<String> l = list(s.optJSONArray("lan")); l.addAll(list(s.optJSONArray("web"))); return l; }
-  /** good은 방금 닿은 길. 웹 화면은 늘 폰 안의 통로만 보므로, 길이 바뀌어도 화면은 그대로 이어진다 */
-  private void enter(JSONObject s, String good) {
-    if (good == null) { fail(); return; }
+  /**
+   * way는 찾고 있는 길. 길을 찾는 동안 웹 화면도 안내 뒤에서 함께 준비해, 닿자마자 그려지게 한다.
+   * 웹 화면은 늘 폰 안의 통로만 보므로, 길이 바뀌어도 화면은 그대로 이어진다
+   */
+  private void enter(JSONObject s, Future<String> way) {
+    int mine = turn;
     try {
-      moved(s, good);
-      tunnel = new Net.Tunnel(s.optInt("local"), s.optString("pin"), ways(s), s.optString("far"), this::near, good, r -> runOnUiThread(() -> moved(s, r))); origin = "http://127.0.0.1:" + tunnel.door.getLocalPort();
-      web(s);
-      root.postDelayed(() -> { if (now == s && tunnel != null) Net.POOL.execute(() -> refresh(s, good)); }, 5000);
-    } catch (IOException e) { fail(); }
+      tunnel = new Net.Tunnel(s.optInt("local"), s.optString("pin"), ways(s), s.optString("far"), this::near, way, r -> runOnUiThread(() -> moved(s, r))); origin = "http://127.0.0.1:" + tunnel.door.getLocalPort();
+    } catch (IOException e) { fail(); return; }
+    web(s);
+    Net.POOL.execute(() -> {
+      String g = null; try { g = way.get(); } catch (ExecutionException | InterruptedException ignored) {}
+      String good = g;
+      runOnUiThread(() -> {
+        if (turn != mine) return;
+        if (good == null) { leave(); fail(); return; }
+        moved(s, good); show("web", web);
+        root.postDelayed(() -> { if (now == s && tunnel != null) Net.POOL.execute(() -> refresh(s, good)); }, 5000);
+      });
+    });
   }
   /** 서버가 지금 쓰는 주소들을 적어 둔다. 집 주소나 중계가 바뀌어도 다음에 그냥 들어가게 한다 */
   private void refresh(JSONObject s, String route) {
@@ -318,7 +329,7 @@ public final class Main extends Activity {
       boolean near = near();
       Net.POOL.execute(() -> {
         String good = Net.seek(ways(s), s.optString("pin"), s.optString("far"), near, 2500);
-        runOnUiThread(() -> { if (turn != mine) return; if (good != null) enter(s, good); else retry(s, mine); });
+        runOnUiThread(() -> { if (turn != mine) return; if (good != null) { FutureTask<String> way = new FutureTask<>(() -> good); way.run(); enter(s, way); } else retry(s, mine); });
       });
     }, 1500);
   }
@@ -353,8 +364,7 @@ public final class Main extends Activity {
       }
     });
     w.setDownloadListener((u, ua, cd, type, len) -> save(u, URLUtil.guessFileName(u, cd, type), type));
-    if (web != null) leave();
-    show("web", w); web = w;
+    web = w; root.addView(w, 0, new FrameLayout.LayoutParams(-1, -1)); // 길을 찾을 때까지는 안내 뒤에 있는다
     cm.setCookie(origin, "parlor_session=" + s.optString("key") + "; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000", k -> { if (web == w) w.loadUrl(origin + "/__parlor/"); });
   }
   @Override protected void onActivityResult(int k, int r, Intent d) {
