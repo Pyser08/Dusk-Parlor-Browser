@@ -25,6 +25,11 @@
     flying++;
     chain = chain.then(async () => {
       if (waiting === body) waiting = null;
+      if (body.i?.nodeType) { // 먼저 그려 둔 것을 눌렀다. 진짜가 와서 번호가 붙을 때까지 기다린다
+        const n = body.i;
+        if (n._g) { n._g.hurry(); await n._g.done; }
+        if (!(body.i = n._i) || !n.isConnected) return;
+      }
       const t = setTimeout(() => stale(), 5000);
       try {
         const r = await fetch('/__parlor/' + path, { method: 'POST', headers: H({ 'content-type': 'application/json' }), body: JSON.stringify(body), signal: line.signal });
@@ -476,6 +481,41 @@
     return { get: (h) => have.get(h) ?? '', then };
   })();
 
+  // ── 누르면 무엇이 바뀌는지의 기억(Doc의 '먼저 그리기')을 폰에 남긴다 ── 앱을 다시 켜도 첫 누름부터 바로 그리게.
+  // 대화가 든 것은 남기지 않고, 글을 치는 칸의 값(비밀번호, 열쇠 등)은 지우고 남긴다. 연결이 풀리면 연결 화면(login.html)이 통째로 지운다.
+  const Memo = (() => {
+    const MOST = 220, HIDE = /^(text|password|search|url|email|tel|number|)$/;
+    const at = (o, k) => { const q = o.a ? o.a.findIndex((x, i) => !(i % 2) && x === k) : -1; return q < 0 ? null : o.a[q + 1]; };
+    function plain(o) {
+      if (o.keep || o.x || at(o, 'data-chat-index') != null || /default-chat-screen/.test(at(o, 'class') || '')) throw 0;
+      const r = { ...o };
+      if (o.n === 'textarea' || (o.n === 'input' && HIDE.test(at(o, 'type') || ''))) { if ('v' in o) r.v = ''; if (o.a) r.a = o.a.flatMap((x, i) => (i % 2 || x === 'value' ? [] : [x, o.a[i + 1]])); if (o.n === 'textarea') delete r.c; }
+      if (r.c) r.c = r.c.map(plain);
+      return r;
+    }
+    const clean = (l) => l.flatMap((m) => { try { if (m.n > 2500) throw 0; return [{ ...m, t: m.t.map(({ at: _, ...r }) => { if (r.talk || r.face || r.v) throw 0; return r.add ? { ...r, add: r.add.map((g) => ({ ...g, c: g.c.map(plain) })) } : r; }) }]; } catch { return []; } });
+    const db = new Promise((ok) => { try { const r = indexedDB.open('parlor', 1); r.onupgradeneeded = () => r.result.createObjectStore('taps'); r.onsuccess = () => ok(r.result); r.onerror = r.onblocked = () => ok(null); } catch { ok(null); } });
+    const box = (d, how) => d.transaction('taps', how).objectStore('taps');
+    const wait = new Map();
+    let later = 0;
+    const write = async () => { later = 0; const d = await db; if (!d) return; try { const b = box(d, 'readwrite'); for (const [k, l] of wait) { const c = clean(l); if (c.length) b.put({ k, l: c, t: Date.now() }, k); else b.delete(k); } } catch (e) { console.warn('[parlor]', e); } wait.clear(); };
+    return {
+      save(k, l) { wait.set(k, l); later ||= setTimeout(() => (window.requestIdleCallback ? requestIdleCallback(write, { timeout: 3000 }) : write()), 1200); },
+      async load(put) {
+        const d = await db;
+        if (!d) return;
+        try {
+          const g = box(d, 'readonly').getAll();
+          g.onsuccess = () => {
+            const all = g.result.sort((a, b) => b.t - a.t);
+            for (const x of all.slice(0, MOST).reverse()) put(x.k, x.l);
+            if (all.length > MOST) { const b = box(d, 'readwrite'); for (const x of all.slice(MOST)) b.delete(x.k); }
+          };
+        } catch {}
+      },
+    };
+  })();
+
   const docs = new Map(); // 프레임 키 → Doc
   const pendingOps = new Map(); // 아직 iframe과 연결 안 된 프레임의 메시지
   const links = new Map(); // 프레임 키 → { parent: 부모 Doc, owner: 부모 문서의 iframe 노드 id }
@@ -487,7 +527,23 @@
     const BASE = document.createElement('base');
     BASE.href = location.origin + '/';
 
-    const reg = (id, n) => { nodes.set(id, n); idOf.set(n, id); };
+    const reg = (id, n) => { nodes.set(id, n); idOf.set(n, id); n._i = id; };
+    // 요소마다 서버가 보낸 그대로(_o: 이름·속성·글·값)를 적어 둔다. 그림 주소나 이름표는 폰에서 달라지므로 화면만 봐서는 알 수 없다.
+    // 한 번 적은 것은 고치지 않고 새로 바꿔 넣는다(기억해 둔 화면과 함께 쓴다)
+    const attrOf = (o, k) => { const a = o?.a; if (a) for (let q = 0; q < a.length; q += 2) if (a[q] === k) return a[q + 1]; return null; };
+    const jot = (n, k, v) => {
+      const a = [], old = n._o?.a || [];
+      for (let q = 0; q < old.length; q += 2) if (old[q] !== k) a.push(old[q], old[q + 1]);
+      if (v != null) a.push(k, v);
+      n._o = { ...n._o, a, c: null };
+    };
+    const putAttr = (n, k, v) => {
+      jot(n, k, v);
+      if (v == null) { Pics.off(n, k); n.removeAttribute(k); }
+      else try { if (!Pics.put(n, k, v)) n.setAttribute(k, v); } catch {}
+    };
+    const putText = (n, v) => { n._o = { ...n._o, v, x: undefined }; n.data = v; };
+    const textIn = (o) => (o.x ? Texts.get(o.x) : o.v);
     const putAttrs = (el, a) => {
       for (let q = 0; q < (a?.length || 0); q += 2) if (safeAttr(el, a[q])) try { if (!Pics.put(el, a[q], a[q + 1])) el.setAttribute(a[q], a[q + 1]); } catch {}
     };
@@ -513,14 +569,15 @@
       if (n.value === o.v) return;
       if (n === document.activeElement && (composing || (posted.get(n) || []).includes(o.v))) return;
       n.value = o.v;
+      n._o = { ...n._o, v: o.v, c: null };
     }
 
     // 서버의 pack이 보낸 글을 노드로 만든다. 번호(i)가 없으면 바로 앞 노드의 다음 번호다
-    let last = 0;
+    let last = 0, tmp = null; // tmp: 기억해 둔 것으로 먼저 그리는 중(번호 없이 만든다)
     const num = (o) => (last = o.i ?? last + 1);
     const build = (o) => { last = -1; return make(o); };
     function make(o) {
-      const i = num(o);
+      const i = tmp ? 0 : num(o);
       let n;
       if (o.n) {
         try { n = o.ns ? document.createElementNS(o.ns === 1 ? 'http://www.w3.org/2000/svg' : o.ns, o.n) : document.createElement(o.n); } catch { n = document.createComment(''); }
@@ -531,9 +588,12 @@
         }
         // 만들 수 없는 요소여도 자식은 훑어야 뒤의 번호가 맞는다
         if (o.c) for (const c of o.c) { const k = make(c); if (el) n.appendChild(k); }
+        n._o = o;
         if (el && 'v' in o) setVal(n, o);
-      } else n = o.t === 8 ? document.createComment('') : document.createTextNode(o.x ? Texts.get(o.x) : o.v);
-      reg(i, n);
+      } else n = o.t === 8 ? document.createComment('') : document.createTextNode(textIn(o));
+      n._o ||= o;
+      n._b = era;
+      if (tmp) { n._g = tmp; tmp.made++; } else { reg(i, n); o.c = null; }
       return n;
     }
 
@@ -549,8 +609,10 @@
 
     function applySnap(op) {
       nodes.clear();
+      quit();
       const html = document.documentElement;
       last = -1;
+      html._o = op.root;
       setAttrs(html, op.root.a);
       reg(num(op.root), html);
       const kids = (op.root.c || []).map((c) => {
@@ -558,12 +620,15 @@
         const el = document[c.n];
         reg(num(c), el);
         setAttrs(el, c.a);
+        el._o = c;
         const arr = (c.c || []).map(make);
+        c.c = null;
         if (el === document.head) arr.unshift(BASE);
         el.replaceChildren(...arr);
         return el;
       });
       html.replaceChildren(...kids);
+      op.root.c = null;
       if (key === 'top') document.title = op.title || 'Dusk Parlor';
     }
 
@@ -589,6 +654,7 @@
           const n = 'r' in c ? nodes.get(c.r) : build(c);
           if (n) arr.push(n);
         }
+        note(p, 'c');
         if (p === document.head) arr.unshift(BASE);
         setKids(p, arr);
         return;
@@ -598,13 +664,16 @@
       if ((op.op === 'text' || op.op === 'more' || op.op === 'attr') && inEditing(n)) { staleEdit = true; return; }
       if (op.op === 'attr') {
         if (n.nodeType !== 1 || !safeAttr(n, op.k)) return;
-        if (op.v == null) { Pics.off(n, op.k); n.removeAttribute(op.k); }
-        else try { if (!Pics.put(n, op.k, op.v)) n.setAttribute(op.k, op.v); } catch {}
+        note(n, 'a', op.k);
+        putAttr(n, op.k, op.v);
       } else if (op.op === 'text') {
-        if (n.nodeType === 3 || n.nodeType === 8) n.data = op.v;
+        note(n, 'x');
+        if (n.nodeType === 3 || n.nodeType === 8) putText(n, op.v);
       } else if (op.op === 'more') {
-        if (n.nodeType === 3) n.appendData(op.v); // 뒤에 이어 붙은 글자만
+        note(n, 'x');
+        if (n.nodeType === 3) { n._o = { ...n._o, v: textIn(n._o) + op.v, x: undefined }; n.appendData(op.v); } // 뒤에 이어 붙은 글자만
       } else if (op.op === 'val') {
+        note(n, 'v');
         if ('value' in n) setVal(n, op);
       } else if (op.op === 'enter') {
         entered(n, op);
@@ -717,11 +786,478 @@
     }
 
     function run(ops) {
+      if (win) { win.last = performance.now(); win.first ||= win.last; }
+      if (guess && !ops.some((o) => o.op === 'snap')) return stay(ops);
+      if (ops[0].op === 'did') return;
       detached = new Set();
       for (const op of ops) try { apply(op); } catch (err) { console.warn('[parlor]', err); }
       for (const n of detached) forget(n);
       Pics.pump(); // 사라진 그림은 그만 받는다
       if (ops.some((o) => o.op === 'kids' || o.op === 'snap')) { refence(); warm(); }
+      if (key === 'top') told(ops);
+      if (here && !win && !renewing && ops.some((o) => o.op !== 'scroll')) renewing = setTimeout(renew, 1500);
+    }
+
+    // ── 먼저 그리기 ── 누를 때마다 서버까지 다녀오면 아무리 빨라도 오가는 시간만큼 늦다. 그래서 누른 뒤에 무엇이 바뀌었는지를 기억해 두고,
+    // 같은 것을 다시 누르면 폰이 그것을 바로 그린다. 누른 것은 그대로 서버에 가고, 진짜가 오면 그 위에 맞춰 넣는다(같으면 번호만 붙고 화면은 그대로다).
+    // 어긋나면 진짜를 따른다. 기억은 이 화면이 켜져 있는 동안만 한다.
+    let era = 0;      // 누를 때마다 하나씩 는다. 요소의 _b가 이것과 같으면 이번에 누른 뒤에 생긴 것이다
+    let win = null;   // 지금 지켜보는 누름 { key, T: 요소 → 바뀌기 전, up: 요소 → 바뀌기 전 부모, at, first, last }
+    let guess = null; // 먼저 그려 놓고 진짜를 기다리는 것
+    const book = new Map(); // 누른 것 → 기억들(새것부터)
+    const LOTS = 6000, KEEP = 240, NEAR = 8;
+    let stored = 0;
+    const say = (t) => { Parlor.log.push(t); if (Parlor.log.length > 60) Parlor.log.shift(); }; // 잘 안 될 때 까닭을 보려고 적는다(내용은 안 적는다)
+
+    const kin = (p) => { const r = []; for (let c = p.firstChild; c; c = c.nextSibling) if (c._o) r.push(c); return r; };
+    // 요소의 모양: 이름, id, 클래스. 둘 다 없으면 첫 자식까지 본다(이름 없는 상자끼리 헷갈려 앱을 통째로 지우는 일이 없게)
+    const sig = (n, o = n._o, cls = attrOf(o, 'class')) => {
+      if (!o.n) return o.t ? '!' : '#';
+      const id = (attrOf(o, 'id') || '').replace(/\d+/g, '');
+      if (id || cls) return `${o.n}#${id}.${cls || ''}`;
+      const c = n ? kin(n).find((x) => x._o.n)?._o : o.c?.find((x) => x.n);
+      return `${o.n}>${c ? c.n + '.' + (attrOf(c, 'class') || '') : ''}`;
+    };
+    const tip = (c) => attrOf(c._o, 'data-tippy-root') != null; // 마우스를 올렸을 때 뜨는 이름표. 폰과 상관없다
+    const talks = (n) => n.nodeType === 1 && (n.hasAttribute('data-chat-index') || !!n.querySelector('[data-chat-index]'));
+    const talkOf = (n) => (n.nodeType === 1 ? n : n.parentElement)?.closest('[data-chat-index]');
+
+    // 대화를 옮길 때 리스는 말 상자를 그대로 두고 속만 바꾸기도 해서, 무엇이 바뀌었는지가 아니라 옮긴 뒤의 모습(보이는 말 몇 개)을 기억한다.
+    // 나머지 말은 진짜가 올 때 붙는다. boxes: 말들이 바로 들어 있는 상자
+    const says = (r) => [...r.querySelectorAll('[data-chat-index]')];
+    const talkBox = () => { const S = document.querySelector('.default-chat-screen'); return S?._o && says(S).length ? S : null; };
+    const boxesOf = (S) => new Set(S ? says(S).map((m) => (m.closest('.chat-message-container') || m).parentElement) : []);
+    const noOf = (n) => (n.nodeType !== 1 ? null : attrOf(n._o, 'data-chat-index') ?? attrOf(n.querySelector('[data-chat-index]')?._o, 'data-chat-index'));
+    const noIn = (o, deep = 0) => { const v = attrOf(o, 'data-chat-index'); if (v != null || deep > 4 || !o.c) return v; for (const c of o.c) { const w = noIn(c, deep + 1); if (w != null) return w; } return null; };
+    /** 지금 보이는 말들. 떠난 화면이면 자리를 알 수 없으니 전에 보이던 쪽 끝에서 고른다 */
+    function near(kids, head) {
+      const t = kids.filter(talks);
+      if (head == null) {
+        const seen = t.filter((c) => { const r = c.getBoundingClientRect(); return r.bottom > -innerHeight * 0.15 && r.top < innerHeight * 1.15; }); // 바로 보일 말만. 나머지는 진짜가 채운다
+        if (seen.length) return new Set(seen.slice(0, NEAR));
+        head = true;
+      }
+      return new Set(head ? t.slice(0, NEAR - 3) : t.slice(-(NEAR - 3)));
+    }
+
+    /** 바꾸기 전에 부른다. 이번 누름에서 처음 바뀌는 것이면 바뀌기 전을 적어 둔다 */
+    function note(n, what, k) {
+      if (!win || n._b === era) return;
+      let e = win.T.get(n);
+      if (!e) win.T.set(n, (e = {}));
+      if (what === 'a') { e.a ||= {}; if (!(k in e.a)) e.a[k] = attrOf(n._o, k); }
+      else if (what === 'x') e.x ??= textIn(n._o) ?? '';
+      else if (what === 'v') e.v ??= { v: n.value, k: !!n.checked };
+      else if (!e.c) { e.c = kin(n); for (const c of e.c) if (!win.up.has(c)) win.up.set(c, n); }
+    }
+    // 리스는 빈 글자와 주석을 자리 표시로 여기저기 넣고, 그 수가 때마다 다르다. 그래서 보이는 것끼리만 센다
+    const solid = (c) => !!(c._o.n || (!c._o.t && textIn(c._o)?.trim()));
+    // 형제들 가운데 어느 것인지: [모양, 같은 모양 가운데 몇째, 같은 모양의 수]
+    const step = (c, all, s = sig(c), sigs = sig) => { const l = all.filter((x) => (x === c ? s : sigs(x)) === s); return [s, l.indexOf(c), l.length]; };
+    // 상자의 겉모습(어느 탭이 켜져 있는지 등)
+    const face = (n) => kin(n).filter((c) => c._o.n).flatMap((c) => [sig(c), ...kin(c).filter((x) => x._o.n).map((x) => sig(x))]).slice(0, 40).join('|');
+    const pick = (all, [s, q, n]) => { const l = all.filter((c) => sig(c) === s); return l.length === n ? l[q] : l.length === 1 ? l[0] : null; };
+    // 바뀌기 전의 자리: 뿌리부터 내려오는 길
+    function where(n, w) {
+      const r = [], was = (c) => { const a = w.T.get(c)?.a; return a && 'class' in a ? sig(c, c._o, a.class) : sig(c); };
+      for (let c = n, p; c !== document.documentElement; c = p) {
+        p = w.up.get(c) || c.parentNode;
+        if (!p?._o) return null;
+        r.unshift(step(c, w.T.get(p)?.c || kin(p), was(c), was));
+      }
+      return r;
+    }
+    function find(path) {
+      let n = document.documentElement;
+      for (const s of path) if (!(n = pick(kin(n), s))) return null;
+      return n;
+    }
+    // 요소를 통째로 적는다. 다시 만들 수 없는 것(플러그인 창, 그림판, 소리)이 있으면 그만둔다
+    const NO = /^(iframe|canvas|video|audio|object|embed)$/;
+    let count = 0;
+    function pack(n) {
+      const { i, c, ...o } = n._o;
+      if (++count > LOTS || NO.test(o.n)) throw say('안 기억함: ' + (count > LOTS ? '너무 많음' : o.n)), 0;
+      if ('v' in o && o.n) { o.v = n.value; if ('checked' in n) o.k = n.checked; }
+      let k = o.n ? kin(n) : [];
+      if (boxes.has(n) && k.length > NEAR) { const s = near(k, side); k = k.filter((c) => s.has(c) || !talks(c)); }
+      if (k.length) o.c = k.map(pack);
+      return o;
+    }
+    let boxes = new Set(), side = null;
+
+    // 지금 보이는 대화와 옆 칸을 통째로 기억한 것
+    function talkNow(L, w) {
+      const B = [...boxes][0], t = kin(B).filter(talks), my = L.scrollHeight - L.clientHeight;
+      return { talk: 1, p: where(L, w), head: near(t).has(t[0]), y: Math.abs(L.scrollTop) < 2 ? 0 : Math.abs(L.scrollTop) > my - 3 ? 'end' : L.scrollTop, c: kin(L).filter(solid).map(keepIn), at: new WeakRef(L) };
+    }
+    const panelNow = (P, w) => ({ p: where(P, w), face: face(P), c: kin(P).filter(solid).map(pack), at: new WeakRef(P) });
+    const keepIn = (c) => (c.querySelector?.('textarea') ? { keep: sig(c) } : pack(c)); // 입력줄은 그대로 둔다(치던 글이 있다)
+
+    /** 누른 뒤 화면이 잠잠해지면, 무엇이 어떻게 바뀌었는지 기억한다 */
+    function learn(w) {
+      if (!w.first) return;
+      count = 0;
+      const out = [], at = new Set(), L = talkBox();
+      boxes = boxesOf(L);
+      side = null;
+      let was = 0, moved = false, born = false;
+      try {
+        // 말이 여럿 바뀌었으면 대화를 옮긴 것이다
+        const all = L ? says(L) : [];
+        for (const m of all) if (m._b === w.era) at.add(m);
+        if (L) for (const n of w.T.keys()) { const t = n.isConnected && talkOf(n); if (t) at.add(t); }
+        born = !!L && L._b === w.era;
+        was = all.length;
+        moved = !!L && !born && (w.talked || (at.size >= Math.min(3, was) && at.size >= was * 0.6 && !w.inBox));
+        if (at.size && !moved && !born) return say(`안 기억함: 말 ${was}개 가운데 ${at.size}개만 바뀜`);
+        if (moved) {
+          const r = talkNow(L, w);
+          if (!r.p) return say('안 기억함: 대화 자리를 모름');
+          out.push(r);
+        }
+        // 옆 칸(그 봇의 대화 목록 등)도 같은 까닭으로 통째로 기억한다. 칸의 겉모습이 그대로일 때만
+        const P = moved && document.querySelector('.setting-area'), was0 = P && w.T.get(P)?.c?.filter(solid), pk = P?._o ? kin(P).filter(solid) : [];
+        const panel = pk.length && P._b !== w.era && (!was0 || (was0.length === pk.length && was0.every((c, q) => sig(c) === sig(pk[q])))) && (w.whole?.has(P) || [...w.T.keys()].some((n) => P.contains(n)));
+        if (panel) { const r = panelNow(P, w); if (r.p) out.push(r); }
+        const mine = moved && kin(L).filter((c) => !c.querySelector?.('textarea')); // 입력줄 말고 대화에 드는 것
+        for (const [n, e] of w.T) {
+          if (!n.isConnected || n.closest?.('[data-tippy-root]') || document.head.contains(n) || (moved && (n === L || mine.some((c) => c.contains(n)))) || (panel && P.contains(n))) continue;
+          const r = {};
+          if (e.a) for (const k in e.a) { const v = attrOf(n._o, k); if (v !== e.a[k] && k !== 'aria-describedby') (r.a ||= []).push([k, e.a[k], v]); }
+          if (e.x != null && e.x !== textIn(n._o)) r.x = textIn(n._o);
+          if (e.v && (e.v.v !== n.value || e.v.k !== !!n.checked)) r.v = [e.v, { v: n.value, k: !!n.checked }];
+          if (e.c) {
+            const firm = (c) => solid(c) && !tip(c), was = e.c.filter(firm), now = kin(n).filter(firm), kept = now.filter((c) => was.includes(c)), cut = was.filter((c) => !kept.includes(c));
+            if (cut.length || now.length > kept.length) {
+              // 대화의 말이 일부만 바뀐 것(보내기, 다시 받기, 지우기)은 다음에 같을 리 없다
+              if (kept.some(talks) && [...now, ...cut].some((c) => !kept.includes(c) && talks(c))) return say('안 기억함: 말이 일부만 바뀜 ' + [sig(n).slice(0, 60), was.length, now.length, kept.length, L && sig(L).slice(0, 40)]);
+              if (kept.some((c, q) => q && was.indexOf(c) < was.indexOf(kept[q - 1]))) return say('안 기억함: 차례가 바뀜');
+              r.cut = cut.map((c) => step(c, was));
+              // 새로 생긴 것: 어느 것 뒤에(after) 무엇이(c). same: 같은 모양이 전에 몇이나 있었는지(이미 떠 있는 것을 또 띄우지 않게)
+              r.add = [];
+              let last = null, g = null;
+              for (const c of now) {
+                if (was.includes(c)) { last = c; g = null; continue; }
+                if (c._b !== w.era) throw say('안 기억함: 있던 것이 옮겨짐'), 0;
+                if (!g) r.add.push((g = { after: last && step(last, was), c: [], same: was.filter((x) => sig(x) === sig(c)).length }));
+                g.c.push(pack(c));
+              }
+              r.at = new WeakRef(n);
+            }
+          }
+          if (!r.a && r.x == null && !r.v && !r.add) continue;
+          r.p = where(n, w);
+          if (!r.p) return say('안 기억함: 자리를 모름');
+          out.push(r);
+        }
+      } catch (x) { if (x !== 0) console.warn('[parlor]', x); return; }
+      if (moved || born) { const r = moved ? out[0] : out.find((x) => x.at?.deref()?.contains(L)); here = r ? { r, n: r.at, seen: marks(L), t: out } : null; }
+      if (!out.length) return;
+      const span = Math.max(0, w.last - w.first), memo = (t, n) => ({ t, n, span, home: JSON.stringify(t.map((r) => r.p)) });
+      const news = [memo(out, count)];
+      // 대화 화면이 처음 생긴 것이면, 다음에는 다른 대화에서 옮겨 올 수 있다. 그때 쓸 것도 함께 적는다
+      if (born && !w.inBox) try {
+        const now = { T: new Map(), up: new Map() }, P = document.querySelector('.setting-area');
+        count = 0;
+        const t = [talkNow(L, now)];
+        if (P?._o) t.push(panelNow(P, now));
+        if (t.every((r) => r.p)) news.push(memo(t, count));
+      } catch {}
+      const old = book.get(w.key) || [];
+      book.delete(w.key);
+      const list = [...news, ...old.filter((r) => r !== w.used && !news.some((m) => r.home === m.home && same(r, m)))].slice(0, 5);
+      book.set(w.key, list);
+      say(`기억함: 바뀐 데 ${out.length}, 요소 ${news[0].n}, ${Math.round(span)}ms`);
+      if (key === 'top') Memo.save(w.key, list);
+      stored = 0;
+      for (const l of book.values()) for (const r of l) stored += r.n + 20;
+      for (const [k, l] of book) { if ((book.size <= KEEP && stored <= 80000) || k === w.key) break; book.delete(k); for (const r of l) stored -= r.n + 20; }
+    }
+    const pre = (r) => JSON.stringify([r.a?.map((x) => [x[0], x[1]]), r.was, r.cut, r.add?.map((g) => [g.after, g.same]), r.v?.[0]]);
+    // 바뀌기 전의 모습이 같은 기억이면 새것 하나만 둔다
+    const same = (a, b) => a.t.every((r, q) => { const z = b.t[q]; return z && pre(r) === pre(z); });
+    /** 들어온 뒤에 말을 더 나눴으면, 이 대화를 여는 기억을 지금 모습으로 고쳐 둔다. 안 그러면 다음에 들어올 때 옛 모습이 먼저 보인다 */
+    let here = null, renewing = 0; // here: 지금 보는 대화를 여는 기억 { r, n: 바뀌는 상자, seen: 말들의 표시 }
+    const marks = (L) => { const a = says(L); return new Set([...a.slice(0, 40), ...a.slice(-40)].map((c) => c.textContent.slice(0, 160))); };
+    function renew() {
+      renewing = 0;
+      const h = here, L = talkBox(), n = h?.n.deref();
+      if (!h) return;
+      if (win || guess) { renewing = setTimeout(renew, 800); return; }
+      const now = L && marks(L);
+      if (!L || !n?.isConnected || !(n === L || n.contains(L)) || ![...now].some((x) => h.seen.has(x))) { here = null; return; } // 다른 대화가 되었다
+      h.seen = now;
+      try {
+        count = 0;
+        boxes = boxesOf(L);
+        side = h.r.head ?? true;
+        if (h.r.talk) h.r.c = kin(L).filter(solid).map(keepIn);
+        else for (const g of h.r.add) for (let q = 0; q < g.c.length; q++) { const c = kin(n).filter(solid).find((x) => x.contains(L) && x._o.n === g.c[q].n && noIn(g.c[q]) != null); if (c) g.c[q] = pack(c); }
+        for (const r of h.t) { const P = r.face && r.at.deref(); if (P?.isConnected && face(P) === r.face) r.c = kin(P).filter(solid).map(pack); }
+      } catch {}
+    }
+
+    // 기억한 때와 지금이 같은지 보고, 무엇을 어떻게 바꿀지 정한다. 다르면 null
+    const STATE = /^(class|style|hidden|disabled|open|aria-|data-state)/;
+    function plan(m) {
+      const r = [], big = m.t.some((t) => t.talk);
+      for (const t of m.t) {
+        const x = one(t, r);
+        // 대화를 옮길 때는 자잘한 것이 안 맞아도 대화는 먼저 그린다
+        if (x) say('다름: ' + x);
+        if (x && !(big && !t.talk)) return null;
+      }
+      return r;
+    }
+    function one(t, r) {
+      const n = find(t.p), a = [];
+      if (!n) return '자리 없음';
+      if (t.talk || t.face) {
+        if (t.face && face(n) !== t.face) return '옆 칸 모양';
+        const c = t.c.map((x) => (x.keep ? kin(n).find((y) => sig(y) === x.keep && y.querySelector('textarea')) : x));
+        if (c.includes(undefined) || (t.talk && !n.matches('.default-chat-screen'))) return '대화 상자';
+        r.push({ n, whole: t, c });
+        return;
+      }
+      for (const [k, old, now] of t.a || []) {
+        const v = attrOf(n._o, k);
+        if (v === now) {
+          // 줄지어 있는 것 중 켜진 표시를 옮기는 것이면, 지금 켜져 있는 것을 끈다
+          const s = k === 'class' && n.parentNode ? kin(n.parentNode).filter((c) => c !== n && attrOf(c._o, k) === old && c._o.n === n._o.n) : [];
+          if (s.length === 1) r.push({ n: s[0], a: [[k, now]] });
+          continue;
+        }
+        if (v !== old && k === 'style') continue;
+        if (v !== old && STATE.test(k)) return k + ' ' + sig(n).slice(0, 40);
+        a.push([k, now]);
+      }
+      if (t.v && (n.value !== t.v[0].v || !!n.checked !== t.v[0].k)) return '값';
+      let c = null;
+      if (t.add) {
+        const all = kin(n), k = all.filter((c) => solid(c) && !tip(c)), cut = t.cut.map((x) => pick(k, x)), at = t.add.map((g) => (g.after ? pick(k, g.after) : 0));
+        if (cut.includes(null) || at.includes(null)) return '자식 ' + sig(n).slice(0, 40);
+        if (t.add.some((g) => k.filter((x) => sig(x) === sig(null, g.c[0])).length !== g.same)) return '이미 있음 ' + sig(null, t.add[0].c[0]).slice(0, 60);
+        c = all.filter((x) => !cut.includes(x));
+        t.add.forEach((g, q) => c.splice(at[q] ? c.indexOf(at[q]) + 1 : 0, 0, ...g.c));
+      }
+      r.push({ n, a, x: t.x, v: t.v?.[1], c });
+    }
+
+    /** 누른 것의 이름. 다시 켜도, 요소가 새로 만들어져도 같은 것이면 같다 */
+    function named(n) {
+      if (n.nodeType !== 1) n = n.parentElement;
+      const b = n?.closest('button,a,label,li,[role=button],[role=menuitem],[role=tab],[role=listitem],[role=option],[data-char-id]');
+      if (!b && talkOf(n || document.body)) return '#talk';
+      const e = b || n;
+      if (!e?._o || /^(input|textarea|select|canvas|iframe)$/.test(e.localName)) return null;
+      // 자리는 이름과 차례만 본다. 켜지고 꺼지는 표시까지 넣으면 같은 단추를 다른 단추로 안다(그 상태가 같은지는 기억을 꺼낼 때 본다)
+      let p = '';
+      for (let c = e, q = 0; q < 6 && c.parentNode && c !== document.documentElement; c = c.parentNode, q++) p += c.localName + kin(c.parentNode).filter((x) => x.localName === c.localName).indexOf(c) + '/';
+      const s = e.textContent.length > 300 ? '' : e.textContent.replace(/\d+\s*(초|분|시간|일|주|달|개월|년|s|m|h|d|sec|min|hour|day)\S*/gi, '').trim().slice(0, 80);
+      return [p, s, attrOf(e._o, 'data-char-id') || attrOf(e._o, 'aria-label') || attrOf(e._o, 'title') || '', attrOf(e.querySelector('img')?._o, 'src') || ''].join('|');
+    }
+
+    let calm = 0;
+    const close = () => { clearTimeout(calm); const w = win; win = null; return w; };
+    function quit() { clearTimeout(calm); win = null; if (guess) { const g = guess; guess = null; clearTimeout(g.timer); g.free(); } }
+    function settle() {
+      clearTimeout(calm);
+      const w = win;
+      if (!w) return;
+      const now = performance.now(), idleFor = now - (w.last || w.at);
+      if (guess || (idleFor < 350 && now - w.at < 2500)) { calm = setTimeout(settle, 120); return; }
+      if (!w.first && now - w.at < 1500) { calm = setTimeout(settle, 200); return; }
+      win = null;
+      if (w.first) learn(w);
+    }
+
+    // 입력줄 안의 단추(보내기 등)는 대화를 옮기지 않는다
+    const inside = (n) => { for (let p = n.nodeType === 1 ? n : n.parentElement, q = 0; p && q < 5; p = p.parentElement, q++) if (p.querySelector(':scope textarea')) return !talks(p); return false; };
+
+    /** 무엇을 누를 때 부른다. 기억이 있으면 바로 그리고, 없으면 지켜보기만 한다. 돌려준 번호를 누름과 함께 보낸다 */
+    let clicks = 0;
+    function act(name, inBox) {
+      const w = close();
+      if (guess) return 0; // 앞의 것이 아직 안 끝났다. 이번 것은 서버를 따른다
+      // 앞의 누름이 다 끝난 뒤였으면 그것도 기억해 둔다(많이 바뀐 것은 지금 적으면 늦어지므로 버린다)
+      if (w?.first && performance.now() - w.last > 120 && w.T.size < 60) learn(w);
+      if (!name) return 0;
+      era++;
+      win = { key: name, era, T: new Map(), up: new Map(), at: performance.now(), first: 0, last: 0, used: null, talked: false, whole: new Set(), inBox };
+      calm = setTimeout(settle, 350);
+      const list = book.get(name) || [];
+      for (const m of list) {
+        const p = plan(m);
+        if (!p) continue;
+        win.used = m;
+        draw(p, m);
+        return guess.id;
+      }
+      return 0;
+    }
+    function draw(p, m) {
+      let free;
+      const g = guess = { id: ++clicks, at: performance.now(), m, made: 0, whole: [], off: new Set(), need: new Map(), got: 0, q: [], did: 0, timer: 0, done: new Promise((r) => { free = r; }), free: () => free(), hurry: () => { g.fast = true; look(); } };
+      detached = g.off;
+      tmp = g;
+      const ops = [];
+      const due = (n, k) => { if (!g.need.has(n)) g.need.set(n, new Set()); g.need.get(n).add(k); };
+      try {
+        for (const { n, a, x, v, c, whole } of p) {
+          for (const [k, to] of a || []) { note(n, 'a', k); due(n, 'a' + k); putAttr(n, k, to); ops.push({ op: 'attr', i: n._i, k }); }
+          if (x != null) { note(n, 'x'); due(n, 'x'); putText(n, x); }
+          if (v) { note(n, 'v'); due(n, 'v'); setVal(n, v); }
+          if (c) { note(n, 'c'); if (!whole) due(n, 'c'); setKids(n, (n === document.head ? [BASE] : []).concat(c.map((o) => (o.nodeType ? o : make(o))))); ops.push({ op: 'kids', p: n._i }); }
+          if (whole) { g.whole.push({ n, t: whole }); win.whole.add(n); if (whole.talk) { win.talked = true; roll(n, whole); } }
+        }
+      } catch (e) { console.warn('[parlor]', e); }
+      tmp = null;
+      g.todo = new Map([...g.need].map(([n, d]) => [n, new Set(d)]));
+      g.T = win.T;
+      refence();
+      if (key === 'top') told(ops);
+      g.timer = setTimeout(land, 10000); // 누른 것이 서버에 닿지 못했다
+      Parlor.drawn++;
+    }
+
+    // 대화를 옮기면 처음 보이는 자리로 간다
+    const roll = (n, t) => { n.scrollTo({ top: t.y === 'end' ? Math.sign(n.scrollTop || 1) * n.scrollHeight : t.y, behavior: 'instant' }); lastScroll.set(n, { x: n.scrollLeft, y: n.scrollTop }); };
+
+    // 먼저 그린 뒤에 온 것은 모아 두었다가, 그린 것을 다 덮을 만큼 오면 한꺼번에 맞춘다. 하나씩 맞추면 반쯤 된 화면으로 돌아갔다 온다
+    const nodesIn = (o) => { let n = 1; if (o.c) for (const c of o.c) n += nodesIn(c); return n; };
+    function stay(ops) {
+      const g = guess;
+      if (ops[0].op === 'did') { if (ops[0].c === g.id) { g.did = performance.now(); clearTimeout(g.timer); } look(); return; }
+      g.q.push(ops);
+      g.late = performance.now();
+      for (const o of ops) {
+        const n = nodes.get(o.op === 'kids' ? o.p : o.i), d = n && g.need.get(n);
+        if (d) { d.delete(o.op === 'kids' ? 'c' : o.op === 'attr' ? 'a' + o.k : o.op === 'val' ? 'v' : 'x'); if (!d.size) g.need.delete(n); }
+        if (o.op === 'kids') for (const c of o.c) if (!('r' in c)) g.got += nodesIn(c);
+        if (g.whole.length && n && (!n.isConnected || (o.op === 'kids' && g.whole.some((x) => x.n === n)))) g.hit = true;
+      }
+      look();
+    }
+    function look() {
+      const g = guess;
+      if (!g?.did) return;
+      const now = performance.now(), calm = now - g.late;
+      // 대화를 옮긴 것은 조금씩 나눠 오고 얼마나 올지 모르므로, 오던 것이 잠깐 멎을 때까지 기다린다
+      const all = g.whole.length ? g.hit && calm > 130 : !g.need.size && g.got >= g.m.n * 0.9;
+      const till = g.did + (g.fast ? 60 : g.whole.length ? 2500 : Math.min(1500, g.m.span * 2 + (g.q.length ? 250 : 700)));
+      if (all || now >= till) return land();
+      clearTimeout(g.timer);
+      g.timer = setTimeout(look, Math.min(till - now, g.whole.length && g.hit ? 135 - calm : 1e9) + 5);
+    }
+    /** 진짜와 맞춘다. 먼저 그린 요소를 그대로 물려받아 번호를 붙이고, 다른 데만 고친다. 안 온 것은 되돌린다 */
+    function land() {
+      const g = guess;
+      if (!g) return;
+      clearTimeout(g.timer);
+      const vk = new Map(), later = [], pools = new Map();
+      let miss = g.made; // 먼저 그린 것 가운데 진짜에 없던 것(과 글이 다른 것)의 수
+      // 이미 맞춘 요소의 자식 목록은 마지막에 한 번만 화면에 넣는다. 도중에 떼면 움직임과 스크롤이 처음으로 돌아간다
+      const pool = (p) => { let l = pools.get(p); if (!l) pools.set(p, (l = { a: kin(p).filter((c) => c._g === g), q: 0 })); return l; };
+      const fits = (n, o) => (o.n ? n._o.n === o.n && n._o.ns === o.ns && attrOf(n._o, 'class') === attrOf(o, 'class') : !n._o.n && !!n._o.t === !!o.t);
+      const take = (l, o) => {
+        const no = o.n && l.a.some((c) => c._g === g && talks(c)) ? noIn(o) : null;
+        if (no != null) { const c = l.a.find((x) => x._g === g && noOf(x) === no); if (c && c._o.n === o.n) return adopt(c, o); return make(o); }
+        for (let q = l.q; q < l.a.length; q++) if (l.a[q]._g === g && fits(l.a[q], o)) { l.q = q + 1; return adopt(l.a[q], o); }
+        return make(o);
+      };
+      const wear = (n, old, o) => {
+        const A = old.a || [], B = o.a || [];
+        for (let q = 0; q < A.length; q += 2) if (attrOf(o, A[q]) == null) { Pics.off(n, A[q]); n.removeAttribute(A[q]); }
+        for (let q = 0; q < B.length; q += 2) if (attrOf(old, B[q]) !== B[q + 1] && safeAttr(n, B[q])) try { if (!Pics.put(n, B[q], B[q + 1])) n.setAttribute(B[q], B[q + 1]); } catch {}
+      };
+      // 리스가 있던 말 상자(r)의 속만 바꿨으면, 이미 보이는 것(s)이 그 번호를 물려받는다. 통째로 바꿔 끼우면 다시 그리느라 멈칫한다
+      function trade(r, s) {
+        const o = r._o, old = s._o;
+        reg(r._i, s);
+        s._g = null;
+        miss--;
+        s._o = o;
+        if (!o.n) { if (!o.t && textIn(old) !== textIn(o)) { s.data = textIn(o); miss++; } return s; }
+        wear(s, old, o);
+        if ('v' in o) setVal(s, { v: r.value, k: r.checked });
+        const z = kin(s), rk = kin(r), many = rk.length > 2 && z.filter(talks).length > 1;
+        let q = 0;
+        const arr = rk.map((c) => {
+          if (many) { const no = noOf(c), m = no != null && z.find((x) => x._g === g && noOf(x) === no); if (m) return trade(c, m); return c; }
+          for (let j = q; j < z.length; j++) if (fits(z[j], c._o)) { q = j + 1; return trade(c, z[j]); }
+          return c;
+        });
+        if (arr.length !== z.length || arr.some((c, j) => c !== z[j])) setKids(s, arr);
+        return s;
+      }
+      function adopt(n, o) {
+        reg(num(o), n);
+        n._g = null;
+        miss--;
+        const old = n._o;
+        n._o = o;
+        if (!o.n) { if (o.t !== 8 && textIn(old) !== textIn(o)) { n.data = textIn(o); miss++; } return n; }
+        wear(n, old, o);
+        const l = { a: kin(n), q: 0 }, arr = (o.c || []).map((c) => take(l, c));
+        if (arr.length !== l.a.length || arr.some((c, q) => c !== l.a[q])) vk.set(n, arr);
+        pools.set(n, l);
+        o.c = null;
+        if ('v' in o && !posted.get(n)?.length) later.push(() => setVal(n, o));
+        return n;
+      }
+      guess = null;
+      const ops = g.q.flat(), due = (n, k) => !!g.todo.get(n)?.delete(k);
+      detached = g.off;
+      for (const op of ops) try {
+        const n = nodes.get(op.op === 'kids' ? op.p : op.i);
+        if (op.op === 'kids') {
+          if (!n) continue;
+          note(n, 'c');
+          due(n, 'c');
+          const l = pool(n), arr = [];
+          for (const c of op.c) { let k; if ('r' in c) k = nodes.get(c.r); else { last = -1; k = take(l, c); } if (k) arr.push(k); }
+          vk.set(n, arr);
+        } else if (op.op === 'attr') {
+          if (!n || n.nodeType !== 1 || !safeAttr(n, op.k)) continue;
+          note(n, 'a', op.k);
+          due(n, 'a' + op.k);
+          if (attrOf(n._o, op.k) !== (op.v ?? null)) putAttr(n, op.k, op.v);
+        } else if (op.op === 'text' || op.op === 'more') {
+          if (!n || n.nodeType === 1) continue;
+          note(n, 'x');
+          const base = due(n, 'x') ? g.T.get(n)?.x ?? '' : textIn(n._o), v = op.op === 'more' ? base + op.v : op.v;
+          if (v !== textIn(n._o)) putText(n, v);
+        } else if (op.op === 'val') { if (n) { note(n, 'v'); due(n, 'v'); later.push(() => apply(op)); } }
+        else later.push(() => apply(op));
+      } catch (e) { console.warn('[parlor]', e); }
+      // 진짜에서는 일어나지 않은 것을 되돌린다
+      for (const [n, d] of g.todo) {
+        const e = g.T.get(n);
+        for (const k of d) {
+          miss += 5;
+          if (k === 'c') { if (!vk.has(n)) vk.set(n, e.c); } else if (k === 'x') putText(n, e.x); else if (k === 'v') setVal(n, e.v); else putAttr(n, k.slice(1), e.a[k.slice(1)]);
+        }
+      }
+      for (const [p, arr] of vk) if (!g.whole.some((K) => K.n === p)) setKids(p, p === document.head ? [BASE, ...arr] : arr);
+      for (const { n, t } of g.whole) {
+        const drawn = kin(n).filter((c) => c._g === g), real = vk.get(n) || g.T.get(n).c;
+        setKids(n, real.map((c) => {
+          const l = c.isConnected ? [] : drawn.filter((x) => x._g === g && fits(x, c._o)), no = l.length > 1 && t.talk ? noOf(c) : null, m = l.find((x) => no == null || noOf(x) === no) || l[0];
+          return m ? trade(c, m) : c;
+        }));
+        if (t.talk && t.y === 'end' && hand < g.at) roll(n, t);
+      }
+      for (const f of later) try { f(); } catch (e) { console.warn('[parlor]', e); }
+      for (const n of g.off) forget(n);
+      detached = new Set();
+      Pics.pump();
+      refence(); warm();
+      if (key === 'top') told(ops.filter((o) => o.op !== 'did'));
+      say(`맞춤: 다른 것 ${miss}, 기다림 ${Math.round(performance.now() - g.at)}ms`);
+      if (miss > Math.max(12, g.m.n * 0.15)) Parlor.missed++;
+      g.free();
+      attachFrames();
     }
 
     // ── 폰 → 서버 ──
@@ -758,15 +1294,16 @@
         if (editable(e.target)) { if (document.activeElement !== e.target) e.target.focus(); }
         else e.preventDefault();
         let n = e.target;
-        while (n && !idOf.has(n)) n = n.parentNode;
+        while (n && !idOf.has(n) && !n._g) n = n.parentNode;
         if (!n) return;
         // 누른 위치를 요소 안 비율로 보낸다(서버 화면에서 같은 자리를 누르도록).
-        const ev = { f: key, type: 'click', i: idOf.get(n) };
+        const ev = { f: key, type: 'click', i: idOf.get(n) || n };
         const r = n.getBoundingClientRect?.();
         if (r && r.width > 0 && r.height > 0 && (e.clientX || e.clientY)) {
           ev.fx = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
           ev.fy = Math.min(1, Math.max(0, (e.clientY - r.top) / r.height));
         }
+        ev.c = act(named(n), !!(n.nodeType === 1 ? n : n.parentElement)?.closest('[data-chat-index]') || inside(n));
         post('event', ev);
       }, true);
       document.addEventListener('submit', (e) => e.preventDefault(), true);
@@ -989,7 +1526,7 @@
     let fencing = 0;
     const refence = () => { fencing ||= setTimeout(() => { fencing = 0; fence(); }, 250); };
 
-    const doc = { key, document, nodes, idOf, run, wire };
+    const doc = { key, document, nodes, idOf, run, wire, act, named, book };
     return doc;
   }
 
@@ -1048,14 +1585,17 @@
       q.push(msg.ops);
     }
     attachFrames();
-    if (msg.f === 'top') try { hooks.after?.(msg.ops); } catch (e) { console.warn('[parlor]', e); }
     UI.ensure();
   }
+  const told = (ops) => { try { hooks.after?.(ops); } catch (e) { console.warn('[parlor]', e); } };
 
   const top = Doc('top', document);
   docs.set('top', top);
+  Memo.load((k, l) => { if (!top.book.has(k)) top.book.set(k, l); });
   top.wire();
-  window.Parlor = { hooks, post, UI, node: (i) => top.nodes.get(i), tap: (n) => { const i = top.idOf.get(n); if (i) post('event', { f: 'top', type: 'click', i }); return !!i; }, resnap: () => post('resnap', { f: 'top' }) };
+  window.Parlor = { hooks, post, UI, node: (i) => top.nodes.get(i), drawn: 0, missed: 0, log: [], book: top.book,
+    tap: (n) => { const i = top.idOf.get(n); if (i) post('event', { f: 'top', type: 'click', i, c: top.act(top.named(n)) }); return !!i; },
+    dismiss: () => post('event', { f: 'top', type: 'dismiss', c: top.act('#dismiss') }), resnap: () => post('resnap', { f: 'top' }) };
 
   let rz;
   const sendViewport = () => post('viewport', { w: innerWidth, h: innerHeight, sw: screen.width, sh: screen.height, d: devicePixelRatio });

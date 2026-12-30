@@ -32,6 +32,8 @@
 </main>
 <script>
 const $ = (i) => document.getElementById(i);
+// 연결이 없거나 풀린 기기다. 폰에 남겨 둔 화면 기억을 지운다(mirror.js의 Memo)
+try { indexedDB.deleteDatabase('parlor'); } catch {}
 const send = async (path, body, words) => {
   $('err').textContent = '';
   for (const b of document.querySelectorAll('button')) b.disabled = true;

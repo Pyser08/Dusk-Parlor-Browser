@@ -265,7 +265,7 @@
     if (!m || !e.target.closest || e.target.closest('[part=menu]') || !m.getBoundingClientRect().width) return;
     e.preventDefault(); e.stopImmediatePropagation();
     m.style.setProperty('display', 'none', 'important');
-    P.post('event', { f: 'top', type: 'dismiss' });
+    P.dismiss();
     setTimeout(() => m.style.removeProperty('display'), 900); // 서버에서 안 닫혔으면 다시 보여 준다
   }, true);
 
@@ -395,5 +395,5 @@
   P.view = api;
   addEventListener('resize', gear);
   // 안드로이드의 뒤로 가기: 우리 창이 떠 있으면 그것부터 닫는다
-  P.back = () => { if (!$('veil').hidden) { const up = box.querySelector('[data-do=main]'); up ? up.click() : close(); return true; } const m = q('[part=menu]'); if (m) { P.post('event', { f: 'top', type: 'dismiss' }); return true; } const w = q('.sidebar-dismiss-area'); if (w?.getBoundingClientRect().width) return P.tap(w); const x = q('.rs-setting-cont .lucide-circle-x')?.closest('button'); return x ? P.tap(x) : false; };
+  P.back = () => { if (!$('veil').hidden) { const up = box.querySelector('[data-do=main]'); up ? up.click() : close(); return true; } const m = q('[part=menu]'); if (m) { P.dismiss(); return true; } const w = q('.sidebar-dismiss-area'); if (w?.getBoundingClientRect().width) return P.tap(w); const x = q('.rs-setting-cont .lucide-circle-x')?.closest('button'); return x ? P.tap(x) : false; };
 })();

@@ -1466,3 +1466,103 @@ test('PC 화면이 닫히면 리스 쪽 연결도 끊고, 폰이 들어오기 �
   assert.ok(await until(() => desk.closed === desk.open, 2000), '리스 쪽 연결이 남음');
   assert.ok(await until(async () => await count() === 0, 6000), '미리 새로 열지 않음');
 });
+
+// ── 먼저 그리기: 한 번 눌러 본 것은 서버 답을 기다리지 않고 기억대로 그린다 ──
+const nap = (ms) => new Promise((r) => setTimeout(r, ms));
+/** 서버의 리스를 ms 동안 멈춰 둔다. 그동안 폰에 그려진 것은 폰이 먼저 그린 것이다 */
+const stall = async (ms) => { await mirror.evaluate(`setTimeout(() => { const e = performance.now() + ${ms}; while (performance.now() < e); }, 0); 1`); await nap(30); };
+const guessBox = `(() => {
+  document.querySelector('#gx')?.remove();
+  const d = document.createElement('div'); d.id = 'gx'; d.style.cssText = 'position:fixed;left:0;top:0;width:300px;height:260px;background:#fff;z-index:50';
+  d.innerHTML = '<button id="gm" style="width:120px;height:40px">차림표</button><div id="gs"></div>';
+  document.body.append(d); window.INNER = 0; window.HOW = 'same';
+  gm.onclick = () => {
+    const old = document.querySelector('#gs .panel');
+    if (HOW === 'none') return;
+    if (old) return old.remove();
+    const p = document.createElement('div'); p.className = 'panel';
+    p.innerHTML = '<button class="inner" style="width:120px;height:40px">안쪽</button><input class="key" type="password" value="비밀-열쇠"><p class="word">' + (HOW === 'same' ? '첫 글' : '다른 글') + '</p>' + (HOW === 'same' ? '' : '<p class="more">더 있음</p>');
+    p.querySelector('.inner').onclick = () => { INNER++; };
+    document.querySelector('#gs').append(p);
+  };
+})()`;
+/** 열고 닫기를 한 번씩 눌러 기억하게 한다 */
+const teach = async () => {
+  await mirror.evaluate(guessBox);
+  await waitFor(`!!document.querySelector('#gm') && !document.querySelector('.panel')`);
+  await tap('#gm'); await waitFor(`!!document.querySelector('.panel')`); await nap(600);
+  await tap('#gm'); await waitFor(`!document.querySelector('.panel')`); await nap(600);
+};
+
+test('한 번 눌러 본 것은 서버가 답하기 전에 그려지고, 그 안을 바로 눌러도 한 번만 정확히 닿음', async () => {
+  await tab.send('Page.navigate', { url: `http://127.0.0.1:${mirror.port}/__parlor/` }); // 앞 시험에서 폰이 나가 있었다
+  await waitFor(`!!window.Parlor && !!document.querySelector('#b')`, 15000);
+  await teach();
+  await stall(1200);
+  await tap('#gm');
+  await nap(150);
+  assert.equal(await evalOn(`document.querySelector('.panel .word')?.textContent`), '첫 글', '답을 기다리지 않고 그려야 함');
+  await evalOn(`window.EARLY = document.querySelector('.panel'); 1`);
+  await tap('.panel .inner'); // 아직 서버의 번호가 없는 단추
+  await nap(200);
+  await nap(1500);
+  assert.equal(await mirror.evaluate('INNER'), 1);
+  assert.equal(await evalOn(`document.querySelectorAll('.panel').length`), 1);
+  assert.ok(await evalOn(`document.querySelector('.panel') === EARLY && !EARLY._g`), '먼저 그린 요소를 버리지 않고 이어 써야 함');
+});
+
+test('기억과 진짜가 다르면 진짜대로 고치고, 아무 일도 없었으면 되돌림', async () => {
+  await teach();
+  await mirror.evaluate(`HOW = 'other'; 1`);
+  await tap('#gm');
+  await waitFor(`!!document.querySelector('.panel .more')`);
+  await nap(300);
+  assert.equal(await evalOn(`document.querySelector('.panel .word').textContent`), '다른 글');
+  assert.equal(await evalOn(`document.querySelectorAll('.panel').length`), 1);
+  await teach();
+  await mirror.evaluate(`HOW = 'none'; 1`);
+  await stall(500);
+  await tap('#gm');
+  await nap(150);
+  assert.ok(await evalOn(`!!document.querySelector('.panel')`));
+  await waitFor(`!document.querySelector('.panel')`, 4000);
+});
+
+test('보내기처럼 말이 늘어나는 것은 먼저 그리지 않음', async () => {
+  await mirror.evaluate(`(() => {
+    document.querySelector('#gx')?.remove();
+    const d = document.createElement('div'); d.id = 'gx'; d.className = 'default-chat-screen'; d.style.cssText = 'position:fixed;left:0;top:0;width:300px;height:300px;overflow-y:auto;background:#fff;z-index:50';
+    d.innerHTML = '<div class="row"><textarea></textarea><button id="send" style="width:80px;height:40px">보내기</button></div><div id="says">' + [3, 2, 1, 0].map((i) => '<div data-chat-index="' + i + '">말 ' + i + '</div>').join('') + '</div>';
+    document.body.append(d);
+    send.onclick = () => { const n = says.children.length, m = document.createElement('div'); m.dataset.chatIndex = n; m.textContent = '말 ' + n; says.prepend(m); };
+  })()`);
+  const says = `document.querySelectorAll('#says [data-chat-index]').length`;
+  await waitFor(`${says} === 4`);
+  for (let n = 5; n < 7; n++) { await tap('#send'); await waitFor(`${says} === ${n}`); await nap(600); }
+  await stall(700);
+  await tap('#send');
+  await nap(200);
+  assert.equal(await evalOn(says), 6, '보내기를 미리 그리면 안 됨');
+  await waitFor(`${says} === 7`);
+  await nap(600);
+  await mirror.evaluate(`document.querySelector('#gx').remove()`);
+});
+
+test('기억은 앱을 다시 켜도 남되, 입력칸의 값과 대화는 남기지 않음', async () => {
+  await teach();
+  await nap(2600); // 잠깐 모았다가 쓴다
+  const kept = `new Promise((ok) => { const r = indexedDB.open('parlor', 1); r.onsuccess = () => { const g = r.result.transaction('taps').objectStore('taps').getAll(); g.onsuccess = () => { r.result.close(); ok(JSON.stringify(g.result)); }; }; })`;
+  const text = await evalOn(kept);
+  assert.ok(text.includes('첫 글'), '남아 있어야 함');
+  assert.ok(!text.includes('비밀-열쇠'), '비밀번호 칸의 값이 남으면 안 됨');
+  assert.ok(!/data-chat-index|default-chat-screen/.test(text), '대화가 남으면 안 됨');
+  await tab.send('Page.reload');
+  await waitFor(`window.Parlor?.book?.size > 0 && !!document.querySelector('#gm')`, 15000);
+  await nap(500);
+  await stall(1000);
+  await tap('#gm');
+  await nap(200);
+  assert.equal(await evalOn(`document.querySelector('.panel .word')?.textContent`), '첫 글');
+  await waitFor(`document.querySelector('.panel .key')?.value === '비밀-열쇠'`);
+  await mirror.evaluate(`document.querySelector('#gx').remove()`);
+});

@@ -900,6 +900,8 @@ export async function startMirror(o) {
         if (ev.type !== 'scroll' && ev.type !== 'hover') touched = t0;
         let t1 = 0;
         await enqueue(() => { t1 = Date.now(); return handleEvent(ev); });
+        // 폰이 먼저 그려 놓고 기다린다: 이 누름을 다 했다고 화면 줄기로 알린다(그 전에 온 변화는 이 누름 앞의 것일 수 있다)
+        if (ev.c) broadcast(typeof ev.f === 'string' && frames.has(ev.f) ? ev.f : 'top', `[{"op":"did","c":${Number(ev.c) | 0}}]`);
         stats.events.push({ type: ev.type, wait: t1 - t0, run: Date.now() - t1, at: new Date(t0).toISOString().slice(11, 19) });
         if (stats.events.length > 20) stats.events.shift();
         res.writeHead(204).end();
