@@ -22,7 +22,7 @@ import { qrSvg } from './qr.mjs';
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 // PARLOR_PAINT=1이면 서버 화면도 그린다(서버 화면을 캡처해 문제를 찾을 때)
 const AGENT = (process.env.PARLOR_PAINT ? 'window.__parlorPaint = 1;\n' : '') + readFileSync(here('./agent.js'), 'utf8');
-const CLIENT_HTML = readFileSync(here('../client/index.html'));
+const CLIENT_HTML = readFileSync(here('../client/index.html'), 'utf8');
 // 폰이 받는 코드 한 벌: 미러 + 새 화면(view.js 안에 view.css를 넣음). 파일이 바뀌면 다시 묶는다.
 const PARTS = ['../client/mirror.js', '../client/view.js', '../client/view.css', '../client/sheet.css'].map(here);
 let bundle = null;
@@ -518,10 +518,17 @@ export async function startMirror(o) {
   const SPOT = /[?&]__p=(\d{1,5})x(\d{1,5})$/;
   const spotOf = (u) => { const m = SPOT.exec(u); return m && (+m[1] || +m[2]) ? { w: +m[1], h: +m[2] } : null; };
   // 그림 하나를 보낸다. 폰이 이미 가진 것이면 304로 끝낸다.
-  async function sendImage(req, res, headers, body, spot) {
-    const sha = createHash('sha1').update(body).digest('hex');
-    const box = spot ? { w: Math.min(spot.w, phoneBox.w), h: Math.min(spot.h, phoneBox.h), spot: true } : phoneBox;
-    const small = await shrinker.shrink(body, box, sha).catch(() => null);
+  const boxOf = (spot) => (spot ? { w: Math.min(spot.w, phoneBox.w), h: Math.min(spot.h, phoneBox.h), spot: true } : phoneBox);
+  // 바뀌지 않는다고 적힌(immutable) 그림의 주소 → { sha, headers }. 다음부터는 몇 MB짜리 원본을 다시 읽지 않는다
+  const known = new Map();
+  async function sendImage(req, res, headers, body, spot, done) {
+    const sha = done?.sha || createHash('sha1').update(body).digest('hex');
+    const box = boxOf(spot);
+    const small = done?.small || await shrinker.shrink(body, box, sha).catch(() => null);
+    if (!done && small && /immutable/.test(String(headers['cache-control'] || ''))) {
+      if (known.size > 5000) known.delete(known.keys().next().value);
+      known.set(req.url, { sha, headers });
+    }
     const out = { ...headers, etag: `"p2-${sha}${small ? `-${box.w}x${box.h}` : ''}"`, vary: [headers.vary, 'Accept, Sec-Fetch-Dest'].filter(Boolean).join(', ') };
     for (const k of ['content-length', 'last-modified', 'accept-ranges', 'content-md5']) delete out[k];
     if (String(req.headers['if-none-match'] || '').includes(out.etag)) { res.writeHead(304, out).end(); return; }
@@ -622,6 +629,26 @@ export async function startMirror(o) {
     return 'error';
   }
 
+  // ── 그림 미리 줄이기 ── 폰이 부탁한 것과 똑같이 우리 문을 두드려 만들어 둔다. 폰이 기다리는 그림이 있으면 양보한다.
+  const ahead = new Set();
+  let warming = false;
+  async function warm(cookie) {
+    if (warming || !shrinker) return;
+    warming = true;
+    const { port, address } = server.address();
+    const host = address === '0.0.0.0' || address === '::' ? '127.0.0.1' : address;
+    for (const u of ahead) {
+      while (shrinker.busy()) await new Promise((r) => setTimeout(r, 40));
+      await new Promise((ok) => {
+        const q = http.get({ host, port, path: u, headers: { cookie, accept: 'image/webp,*/*', 'sec-fetch-dest': 'image' }, timeout: 60000 }, (r) => { r.resume(); r.on('end', ok); r.on('error', ok); });
+        q.on('error', ok);
+        q.on('timeout', () => q.destroy());
+      });
+      ahead.delete(u);
+    }
+    warming = false;
+  }
+
   // ── /__parlor/ 밖의 요청은 리수로 그대로 넘긴다(PC에서 리수를 바로 쓰는 길) ──
   // 리스에 저장하는 요청(세 리스 공통)
   const WRITES = /^\/api\/(write|patch|remove|chat-content|characters|assets|backup|db|inlays|external-changes|migrate|risu-account)\b/;
@@ -653,6 +680,9 @@ export async function startMirror(o) {
       const h = { 'content-type': b.type, 'cache-control': 'private, max-age=31536000' };
       return small ? sendImage(req, res, h, b.body, spot) : res.writeHead(200, h).end(b.body);
     };
+    const had = small && known.get(req.url);
+    const made = had && shrinker.ready(had.sha, boxOf(spot));
+    if (made) return sendImage(req, res, had.headers, null, spot, { sha: had.sha, small: made });
     if (viaPage && blobCache.has(req.url)) return sendBlob(blobCache.get(req.url));
     const mod = target.protocol === 'https:' ? await import('node:https') : http;
     await new Promise((done) => {
@@ -776,12 +806,13 @@ export async function startMirror(o) {
       }
       if (p === '/__parlor/' || p === '/__parlor') {
         exits.learn(req);
-        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }).end(CLIENT_HTML);
+        // 앱을 열 때마다 묻지 않고 폰에 둔 것으로 바로 연다. 서버가 새로워졌으면 이은 뒤에(hello의 v) 알고 새로 연다
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'private, max-age=2592000', vary: 'cookie' }).end(CLIENT_HTML.replace('mirror.js', 'mirror.js?v=' + clientJs().tag.slice(1, -1)));
       } else if (p === '/__parlor/mirror.js') {
         // 바뀌지 않았으면 다시 받지 않게 한다(앱을 열 때마다 확인만 함)
         const b = clientJs();
         const gz = canGzip(req);
-        const h = { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'private, no-cache', etag: b.tag, vary: 'accept-encoding' };
+        const h = { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': url.searchParams.get('v') === b.tag.slice(1, -1) ? 'private, max-age=31536000, immutable' : 'private, no-cache', etag: b.tag, vary: 'accept-encoding' };
         if (req.headers['if-none-match'] === b.tag) res.writeHead(304, h).end();
         else res.writeHead(200, { ...h, ...(gz ? { 'content-encoding': 'gzip' } : {}) }).end(gz ? b.gz : b.js);
       } else if (p === '/__parlor/stream') {
@@ -916,6 +947,12 @@ export async function startMirror(o) {
           '서버 리수 DOM 노드 수': m.Nodes ?? '?',
           '연결된 폰': clients.size,
         }, null, 2));
+      } else if (p === '/__parlor/warm' && req.method === 'POST') {
+        // 폰이 곧 볼 그림들(아직 화면 밖). 한가할 때 하나씩 미리 줄여 둔다
+        const { list } = await readJson(req);
+        for (const u of (Array.isArray(list) ? list : []).slice(0, 300)) if (typeof u === 'string' && /^\/(?!\/|__parlor\/(?!blob\?))/.test(u) && SPOT.test(u) && ahead.size < 600) ahead.add(u);
+        warm(req.headers.cookie);
+        res.writeHead(204).end();
       } else if (p === '/__parlor/text') {
         const t = texts.get(url.searchParams.get('h') || '');
         if (!t) { res.writeHead(404, { 'cache-control': 'no-store' }).end(); return; }

@@ -264,7 +264,7 @@ before(async () => {
       const t = setInterval(() => { res.write(b.subarray(i * n, (i + 1) * n)); if (++i === 6) { clearInterval(t); res.end(); } }, 200);
       res.on('close', () => clearInterval(t));
     } else if (PICS[req.url]) {
-      res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'private, max-age=31536000', etag: '"orig"' }).end(PICS[req.url]);
+      res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'private, max-age=31536000, immutable', etag: '"orig"' }).end(PICS[req.url]);
     } else if (req.url === '/big.css') {
       res.writeHead(200, { 'content-type': 'text/css', 'content-length': BIG_CSS.length }).end(BIG_CSS);
     } else if (req.url === '/sw.js') {
@@ -318,7 +318,7 @@ test('첫 화면이 미러되고 리수 스크립트는 폰에서 실행되지 �
   await waitFor(`document.querySelector('#b')?.textContent === 'count:0'`);
   assert.equal(await evalOn(`document.documentElement.className`), 'dark');
   assert.equal(await evalOn(`typeof window.__fixtureRan`), 'undefined');
-  assert.equal(await evalOn(`document.querySelectorAll('script:not([src="/__parlor/mirror.js"])').length`), 0);
+  assert.equal(await evalOn(`document.querySelectorAll('script:not([src^="/__parlor/mirror.js"])').length`), 0);
 });
 
 test('서버 경유로 CSS를 받아 적용', async () => {
@@ -840,6 +840,26 @@ test('긴 모양 글은 이름만 보내고, 폰은 한 번만 받아 다시 씀
   await mirror.evaluate(`document.querySelector('#ls').remove(); document.querySelector('#lg').remove()`);
   // 로그인하지 않으면 못 받고, 이 방식을 모르는 옛 화면에는 글을 그대로 보낸다
   assert.equal((await fetch(`http://127.0.0.1:${mirror.port}/__parlor/text?h=x`)).status, 401);
+});
+
+test('화면 밖 그림은 받지 않고 서버가 미리 줄여 두며, 다음에는 원본을 다시 읽지 않음', async () => {
+  await tab.send('Page.reload');
+  await waitFor(`!!document.querySelector('#b')`);
+  PICS['/w1.png'] = makePng(401, 601); PICS['/w2.png'] = makePng(402, 602);
+  await mirror.evaluate(`(() => { const d = document.createElement('div'); d.id = 'wm'; d.innerHTML = '<div style="height:6000px"></div><img src="/w1.png" style="width:60px;height:90px"><img src="/w2.png" style="width:60px;height:90px">'; document.body.append(d); })()`);
+  await waitFor(`document.querySelectorAll('#wm img').length === 2`);
+  const cookie = await loginCookie();
+  const made = async () => Number(/(\d+)장/.exec((await (await fetch(`http://127.0.0.1:${mirror.port}/__parlor/stats`, { headers: { cookie } })).json())['그림(켠 뒤로)'])[1]);
+  const was = await made();
+  for (let i = 0; i < 60 && await made() < was + 2; i++) await new Promise((r) => setTimeout(r, 100));
+  assert.ok(await made() >= was + 2, '미리 줄임');
+  const got = `performance.getEntriesByType('resource').filter((e) => /\\/w[12]\\.png/.test(e.name)).length`;
+  assert.equal(await evalOn(got), 0); // 폰은 아직 받지 않았다
+  // 원본이 없어져도 만들어 둔 것으로 바로 답한다
+  delete PICS['/w1.png']; delete PICS['/w2.png'];
+  await evalOn(`document.querySelector('#wm img').scrollIntoView(); 1`);
+  await waitFor(`[...document.querySelectorAll('#wm img')].every((i) => i.naturalWidth > 0 && i.naturalWidth < 300)`);
+  await mirror.evaluate(`document.querySelector('#wm').remove()`);
 });
 
 test('서버가 새로워지면 떠 있던 화면도 저절로 새로 열림', async () => {

@@ -281,20 +281,21 @@
     const ours = (u) => { try { const a = new URL(u, location.origin + '/'); return u && a.origin === location.origin && /^http/.test(a.protocol) ? a.pathname + a.search : null; } catch { return null; } };
     // 꼭 맞는 크기로 받되, 1~2픽셀 차이로 다른 그림이 되지 않게 12% 간격으로 맞춘다
     const step = (x) => (x < 8 ? 0 : x > 2400 ? 1e5 : Math.round(2 ** (Math.ceil(Math.log2(x * 0.98) * 6) / 6)));
-    const px = () => Math.min(devicePixelRatio || 1, 3);
+    // 1인치에 360픽셀(2.25배)이면 폰을 보는 거리에서 눈이 더 구분하지 못한다. 크게 보는 그림만 3배까지 받는다
+    const px = (w) => Math.min(devicePixelRatio || 1, w > innerWidth * 0.6 ? 3 : 2.25);
     const box = (el) => { const r = el.getBoundingClientRect(); return [Math.max(el.offsetWidth || 0, r.width), Math.max(el.offsetHeight || 0, r.height)]; };
     // 이 요소에 필요한 크기. 그림 크기대로 놓이는 것은 줄이면 배치가 달라지므로 정하지 않는다
     function need(j) {
       const c = j.el.ownerDocument.defaultView?.getComputedStyle(j.el);
       if (!c || /pixelated|crisp/.test(c.imageRendering)) return null;
       if (j.back ? !/^(cover|contain|100%( 100%| auto)?)$/.test(c.backgroundSize) : c.objectFit === 'none') return null;
-      const [w, h] = j.wide ? [0, 0] : box(j.el).map((x) => step(x * px()));
+      const at = box(j.el), [w, h] = j.wide ? [0, 0] : at.map((x) => step(x * px(at[0])));
       if ((w || h) && w < 1e5 && h < 1e5) return { w, h };
       // 받아 봐야 자리가 정해지는 그림은 화면 폭이면 넉넉하다
-      const all = step(innerWidth * px());
+      const all = step(innerWidth * px(innerWidth));
       return j.back || all >= 1e5 ? null : { w: all, h: 0 };
     }
-    const poor = (el, b) => { if (b.full) return false; const [w, h] = box(el); return b.w < w * px() * 0.7 && b.h < h * px() * 0.7; };
+    const poor = (el, b) => { if (b.full) return false; const [w, h] = box(el); return b.w < w * px(w) * 0.7 && b.h < h * px(w) * 0.7; };
     const seen = new IntersectionObserver((es) => {
       for (const e of es) for (const j of [pics.get(e.target), backs.get(e.target)]) {
         if (!j || j.done) continue;
@@ -319,10 +320,11 @@
     }
     const end = (l) => { live.delete(l); clearTimeout(l.t); l.im.onload = l.im.onerror = null; };
     const valid = (j) => (j.back ? backs : pics).get(j.el) === j;
+    const sized = (u, n) => (n ? `${u}${u.includes('?') ? '&' : '?'}__p=${n.w}x${n.h}` : u);
     function start(j) {
       const u = j.urls.find((x) => !best.has(x) || (j.more && poor(j.el, best.get(x))));
       if (!u) { j.done = true; j.more = false; want.delete(j); show(j); return; }
-      const n = need(j), src = n ? `${u}${u.includes('?') ? '&' : '?'}__p=${n.w}x${n.h}` : u, was = box(j.el);
+      const n = need(j), src = sized(u, n), was = box(j.el);
       const l = { j, im: new Image(), slow: false };
       l.t = setTimeout(() => { l.slow = true; pump(); }, SLOW);
       const fin = (ok) => {
@@ -364,6 +366,24 @@
         if (!j.el.isConnected || !valid(j) || j.done) { want.delete(j); continue; }
         if (!at.has(j) && dressed(j.el.ownerDocument)) start(j);
       }
+      clearTimeout(rest);
+      if (!live.size && !want.size && far.size) rest = setTimeout(hint, 250);
+    }
+    // 보이는 것을 다 받고 한가해지면, 아직 화면 밖인 그림을 미리 줄여 두라고 서버에 알린다(받지는 않는다)
+    const far = new Set(), told = new Set();
+    let rest = 0;
+    function hint() {
+      const list = [];
+      for (const j of far) {
+        if (!j.el.isConnected || !valid(j) || j.done) { far.delete(j); continue; }
+        const [w, h] = box(j.el);
+        if (w < 8 || h < 8 || list.length >= 300) continue;
+        far.delete(j);
+        const n = need(j);
+        for (const u of j.urls) { const s = n && !best.has(u) && sized(u, n); if (s && !told.has(s)) { told.add(s); list.push(s); } }
+      }
+      if (told.size > 5000) told.clear();
+      if (list.length) fetch('/__parlor/warm', { method: 'POST', headers: H({ 'content-type': 'application/json' }), body: JSON.stringify({ list }) }).catch(() => {});
     }
     function hang(el, v, urls, back) {
       const map = back ? backs : pics, old = map.get(el);
@@ -375,6 +395,7 @@
       // 주소가 없는 그림은 설명 글이 보이므로, 받을 때까지 떼어 둔다
       else if (!el.hasAttribute('src') && el.hasAttribute('alt')) { j.alt = el.getAttribute('alt'); el.removeAttribute('alt'); }
       seen.unobserve(el); seen.observe(el);
+      far.add(j);
     }
     /** 요소에 속성을 넣기 전에 묻는다. 그림이라 여기서 맡았으면 true */
     function put(el, k, v) {
@@ -901,7 +922,8 @@
   // 끊기면 같은 sid로 다시 붙고, 붙을 때마다 서버가 전체 화면을 다시 보낸다.
   // 그 사이 다른 폰이 탭을 가져갔으면 서버가 bye를 보내고, 그때는 다시 붙지 않는다.
   let es = null, seen = Date.now(), gone = false, wait = 0;
-  let tell = 0, fails = 0, ver = '';
+  let tell = 0, fails = 0;
+  const ver = /[?&]v=([\w-]+)/.exec(document.currentScript?.src || '')?.[1]; // 이 화면 코드의 판
   const again = (ms) => {
     es?.close(); es = null; line.abort(); line = new AbortController();
     if (gone) return;
@@ -918,8 +940,8 @@
       try {
         const d = JSON.parse(m.data);
         // 잇는 사이에 서버가 새로워졌으면 화면도 새것으로 연다
-        if (ver && d.v && d.v !== ver) { gone = true; e.close(); location.reload(); return; }
-        ver = d.v || ver;
+        // (같은 판으로 두 번은 다시 열지 않는다: 중간에서 옛 파일을 주는 곳이 있어도 맴돌지 않게)
+        if (ver && d.v && d.v !== `"${ver}"` && sessionStorage.getItem('parlor-v') !== d.v) { sessionStorage.setItem('parlor-v', d.v); gone = true; e.close(); location.reload(); return; }
         sid = d.sid; gotSid();
       } catch {}
       back();
@@ -932,7 +954,12 @@
       try { msg = JSON.parse(m.data); } catch { return; }
       if (msg && Array.isArray(msg.ops)) Texts.then(msg.x, () => onMessage(msg));
     };
-    e.onerror = () => { if (e === es) again(fails++ ? 1000 : 0); };
+    e.onerror = () => {
+      if (e !== es) return;
+      // 화면 코드는 폰에 둔 것이라, 이 기기의 연결이 끊겼는지는 여기서 안다 → 새로 열면 연결 화면이 나온다
+      if (fails === 1) fetch('/__parlor/alive', { method: 'POST', headers: H() }).then((r) => { if (r.status === 401) location.reload(); }).catch(() => {});
+      again(fails++ ? 1000 : 0);
+    };
   };
   // 폰이나 서버가 잠들었다 깨면 끊긴 줄도 모르고 옛 화면에 머문다. 화면을 다시 켰을 때 신호(15초마다)를 놓쳤으면 묻지 않고 바로 새로 잇고,
   // 방금까지 신호가 왔으면 물어보고 답이 없을 때만 새로 잇는다.

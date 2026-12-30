@@ -166,6 +166,7 @@ export function createShrinker({ cdp, dir }) {
   let active = 0;
   const wait = [];
   const inflight = new Map();
+  const made = new Map(); // 원본 해시와 크기 → 파일 이름
 
   let writes = 0;
   function prune() {
@@ -246,7 +247,8 @@ export function createShrinker({ cdp, dir }) {
     const p = plan(b, box);
     if (!p) return null;
     const key = `${sha}-${box.w}x${box.h}-q${Math.round(p.q * 100)}`;
-    const count = (out) => { stats.count++; stats.from += b.length; stats.to += out ? out.length : b.length; return out; };
+    const count = (out) => {
+      if (out) made.set(`${sha}-${box.w}x${box.h}-${!!box.spot}`, key + '.webp'); stats.count++; stats.from += b.length; stats.to += out ? out.length : b.length; return out; };
     try { return count(readFileSync(path.join(dir, key + '.webp'))); } catch {}
     try { statSync(path.join(dir, key + '.keep')); return count(null); } catch {}
     if (inflight.has(key)) return inflight.get(key);
@@ -264,5 +266,10 @@ export function createShrinker({ cdp, dir }) {
     inflight.set(key, job);
     return job;
   }
-  return { shrink, stats, close: () => { clearTimeout(idle); door?.then((s) => { s.close(); s.closeAllConnections(); }).catch(() => {}); } };
+  /** 이미 만들어 둔 그림. 원본을 다시 읽지 않고 바로 내줄 때 쓴다 */
+  const ready = (sha, box) => {
+    const f = made.get(`${sha}-${box.w}x${box.h}-${!!box.spot}`);
+    try { return f ? readFileSync(path.join(dir, f)) : null; } catch { return null; }
+  };
+  return { shrink, ready, busy: () => active, stats, close: () => { clearTimeout(idle); door?.then((s) => { s.close(); s.closeAllConnections(); }).catch(() => {}); } };
 }
