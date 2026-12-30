@@ -273,13 +273,14 @@
   // 누른 것이 그 뒤에서 기다리고 '다시 잇는 중'까지 뜬다. 그래서 그림은 보이는 것부터 한 번에 3장씩만 받아 길을 비워 둔다.
   // 보이는 크기도 함께 알려(__p=폭x높이) 서버가 그만큼만 보내게 한다. 한 번 받은 그림은 화면을 다시 그려도 새로 받지 않는다.
   const Pics = (() => {
-    const CALM = 3, HARD = 4, SLOW = 15000, STEPS = [96, 160, 256, 400, 640, 960, 1440, 2160];
+    const CALM = 3, HARD = 4, SLOW = 15000;
     const pics = new WeakMap(), backs = new WeakMap(); // 요소 → 걸어 둘 그림(src / 배경)
     const best = new Map();                            // 주소 → 이미 받은 것 { src, w, h, full }
     const want = new Set(), live = new Set();          // 보이는데 아직 못 받은 것, 받는 중인 것
     const URLS = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]*))\s*\)/g;
     const ours = (u) => { try { const a = new URL(u, location.origin + '/'); return u && a.origin === location.origin && /^http/.test(a.protocol) ? a.pathname + a.search : null; } catch { return null; } };
-    const step = (x) => (x < 8 ? 0 : STEPS.find((s) => s >= x * 0.95) || 1e5);
+    // 꼭 맞는 크기로 받되, 1~2픽셀 차이로 다른 그림이 되지 않게 12% 간격으로 맞춘다
+    const step = (x) => (x < 8 ? 0 : x > 2400 ? 1e5 : Math.round(2 ** (Math.ceil(Math.log2(x * 0.98) * 6) / 6)));
     const px = () => Math.min(devicePixelRatio || 1, 3);
     const box = (el) => { const r = el.getBoundingClientRect(); return [Math.max(el.offsetWidth || 0, r.width), Math.max(el.offsetHeight || 0, r.height)]; };
     // 이 요소에 필요한 크기. 그림 크기대로 놓이는 것은 줄이면 배치가 달라지므로 정하지 않는다

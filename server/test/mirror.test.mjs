@@ -179,6 +179,16 @@ const makePng = (w, h, ...extra) => {
   return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', head), ...extra, chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
 };
 const PICS = { '/pic.png': makePng(400, 600), '/anim.png': makePng(400, 600, chunk('acTL', Buffer.alloc(8))), '/huge.png': makePng(1200, 1800) };
+// 진짜 움직이는 PNG: 장면마다 네모 하나가 옮겨 다닌다(장면 4개, 0.1·0.2·0.3·0.4초)
+const makeApng = (w, h) => {
+  const frame = (i) => { const raw = Buffer.alloc((w * 3 + 1) * h); let r = 7; for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { r = (r * 1103515245 + 12345) & 0x7fffffff; const p = y * (w * 3 + 1) + 1 + x * 3; const on = x >= i * 80 && x < i * 80 + 80 && y < 80; raw[p] = on ? 250 : 40 + (r >> 28); raw[p + 1] = on ? 20 : 60 + (r >> 27); raw[p + 2] = on ? 20 : 90; } return zlib.deflateSync(raw); };
+  const head = Buffer.alloc(13); head.writeUInt32BE(w); head.writeUInt32BE(h, 4); head[8] = 8; head[9] = 2;
+  const actl = Buffer.alloc(8); actl.writeUInt32BE(4); let seq = 0; const parts = [];
+  for (let i = 0; i < 4; i++) { const c = Buffer.alloc(26); c.writeUInt32BE(seq++); c.writeUInt32BE(w, 4); c.writeUInt32BE(h, 8); c.writeUInt16BE((i + 1) * 100, 20); c.writeUInt16BE(1000, 22); parts.push(chunk('fcTL', c)); const d = frame(i); if (!i) parts.push(chunk('IDAT', d)); else { const n = Buffer.alloc(4); n.writeUInt32BE(seq++); parts.push(chunk('fdAT', Buffer.concat([n, d]))); } }
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', head), chunk('acTL', actl), ...parts, chunk('IEND', Buffer.alloc(0))]);
+};
+PICS['/moving.png'] = makeApng(400, 600);
+PICS['/cut.png'] = PICS['/huge.png'].subarray(0, PICS['/huge.png'].length * 0.7 | 0); // 끝이 잘린 그림
 const BIG_CSS = '.a{color:red}\n'.repeat(2000);
 let fixture, relay, mirror, phone, phoneCdp, tab;
 
@@ -811,10 +821,11 @@ test('폰으로 가는 화면 내용과 글 파일을 압축해 보내되 바로
   const get = (path, enc) => new Promise((ok, no) => {
     http.get({ host: '127.0.0.1', port: mirror.port, path, headers: { cookie, ...(enc ? { 'accept-encoding': enc } : {}) } }, ok).on('error', no);
   });
-  const r = await get('/__parlor/stream', 'gzip, br');
+  for (const [enc, name, open] of [['gzip, br', 'br', zlib.createBrotliDecompress], ['gzip', 'gzip', zlib.createGunzip]]) {
+  const r = await get('/__parlor/stream', enc);
   try {
-    assert.equal(r.headers['content-encoding'], 'gzip');
-    const un = r.pipe(zlib.createGunzip());
+    assert.equal(r.headers['content-encoding'], name);
+    const un = r.pipe(open());
     un.on('error', () => {});
     let got = '';
     un.on('data', (d) => { got += d; });
@@ -826,6 +837,7 @@ test('폰으로 가는 화면 내용과 글 파일을 압축해 보내되 바로
     }
     await mirror.evaluate(`document.body.removeAttribute('data-gz')`);
   } finally { r.destroy(); }
+  }
   // 압축을 모르는 쪽에는 그대로 보낸다
   const plain = await get('/__parlor/stream');
   assert.equal(plain.headers['content-encoding'], undefined);
@@ -869,6 +881,30 @@ test('그림은 WebP로 줄여 보내고, 움직이는 그림과 원본을 받�
   assert.ok((await get('/pic.png', { ...img, 'sec-fetch-dest': 'document' })).body.equals(PICS['/pic.png']));
   assert.ok((await get('/pic.png', { ...img, accept: 'image/png' })).body.equals(PICS['/pic.png']));
   assert.ok((await get('/pic.png', { ...img, cookie: '' })).body.equals(PICS['/pic.png']));
+});
+
+test('움직이는 그림은 움직임과 시간을 살린 채 줄이고, 끝이 잘린 그림도 줄임', async () => {
+  await tab.send('Page.reload');
+  await waitFor(`!!document.querySelector('#b')`);
+  const got = await evalOn(`(async () => {
+    const b = await new Promise((ok) => { const i = new Image(); i.onload = i.onerror = () => ok(i); i.src = '/cut.png?__p=120x180'; });
+    const m = await new Promise((ok) => { const i = new Image(); i.onload = i.onerror = () => ok(i); i.src = '/moving.png?__p=200x300'; });
+    const size = (n) => performance.getEntriesByType('resource').filter((e) => e.name.includes(n)).at(-1)?.encodedBodySize;
+    return { cut: [b.naturalWidth, size('/cut.png')], moving: [m.naturalWidth, size('/moving.png')] };
+  })()`);
+  assert.equal(got.cut[0], 120);
+  assert.ok(got.cut[1] < PICS['/cut.png'].length / 10, `${PICS['/cut.png'].length} → ${got.cut[1]}`);
+  assert.equal(got.moving[0], 200);
+  assert.ok(got.moving[1] < PICS['/moving.png'].length / 10, `${PICS['/moving.png'].length} → ${got.moving[1]}`);
+  // 장면 수와 시간, 달라진 곳
+  const cookie = await loginCookie();
+  const r = await new Promise((ok, no) => { http.get({ host: '127.0.0.1', port: mirror.port, path: '/moving.png?__p=200x300', headers: { cookie, accept: 'image/webp,*/*', 'sec-fetch-dest': 'image' } }, ok).on('error', no); });
+  const parts = []; for await (const d of r) parts.push(d);
+  const w = Buffer.concat(parts), ms = [], spots = [];
+  for (let p = 12; p + 8 <= w.length;) { const n = w.readUInt32LE(p + 4); if (w.toString('latin1', p, p + 4) === 'ANMF') { ms.push(w.readUIntLE(p + 20, 3)); spots.push([w.readUIntLE(p + 14, 3) + 1, w.readUIntLE(p + 17, 3) + 1]); } p += 8 + n + (n & 1); }
+  assert.deepEqual(ms, [100, 200, 300, 400]);
+  assert.deepEqual(spots[0], [200, 300]);
+  assert.ok(spots.slice(1).every(([x, y]) => x <= 90 && y <= 45), JSON.stringify(spots));
 });
 
 test('폰 화면보다 큰 그림은 화면에 맞춰 줄이고, 그림 만드는 탭이 리스 화면을 가리지 않음', async () => {

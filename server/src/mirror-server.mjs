@@ -74,14 +74,19 @@ export async function startMirror(o) {
     while (stats.wire.length && stats.wire[0][0] < now - 60000) stats.wire.shift();
   };
   // 폰으로 가는 줄기. 같은 모양이 되풀이되는 내용이라 압축하면 크게 준다.
-  // 한 줄을 쓸 때마다 바로 내보내야(SYNC_FLUSH) 답변이 끊기지 않고 이어진다.
+  // 한 줄을 쓸 때마다 바로 내보내야(FLUSH) 답변이 끊기지 않고 이어진다.
+  // brotli는 앞서 보낸 4MB를 기억해서, 같은 화면을 다시 보낼 때 거의 들지 않는다(진짜 리스 화면 4.5KB → 0.1KB. gzip은 32KB만 기억).
   const openStream = (req, res, headers) => {
-    if (!canGzip(req)) {
+    const br = /\bbr\b/i.test(String(req.headers['accept-encoding'] || ''));
+    if (!br && !canGzip(req)) {
       res.writeHead(200, headers);
       return { write: (s) => { statWire(Buffer.byteLength(s)); res.write(s); }, end: (s) => res.end(s) };
     }
-    res.writeHead(200, { ...headers, 'content-encoding': 'gzip', vary: 'accept-encoding' });
-    const gz = zlib.createGzip({ flush: zlib.constants.Z_SYNC_FLUSH });
+    res.writeHead(200, { ...headers, 'content-encoding': br ? 'br' : 'gzip', vary: 'accept-encoding' });
+    const Z = zlib.constants;
+    const gz = br
+      ? zlib.createBrotliCompress({ flush: Z.BROTLI_OPERATION_FLUSH, params: { [Z.BROTLI_PARAM_MODE]: Z.BROTLI_MODE_TEXT, [Z.BROTLI_PARAM_QUALITY]: 5, [Z.BROTLI_PARAM_LGWIN]: 22 } })
+      : zlib.createGzip({ flush: Z.Z_SYNC_FLUSH });
     gz.on('data', (b) => { statWire(b.length); res.write(b); });
     gz.on('end', () => res.end());
     gz.on('error', () => res.end());
@@ -474,16 +479,16 @@ export async function startMirror(o) {
   // 화면에 그림으로 넣으려고 받는 요청만 줄인다. 주소를 새 탭에서 열거나 파일로 받으면 원본이 간다.
   const wantsSmall = (req) => !!shrinker && req.method === 'GET' && !req.headers.range
     && /image\/webp/.test(String(req.headers.accept || '')) && (req.headers['sec-fetch-dest'] ? req.headers['sec-fetch-dest'] === 'image' : /^image\//.test(req.headers.accept));
-  const CAN_SHRINK = /^(image\/(png|apng|jpe?g|webp|bmp|x-ms-bmp)|application\/octet-stream|binary\/octet-stream|)$/i;
+  const CAN_SHRINK = /^(image\/(png|apng|gif|jpe?g|webp|bmp|x-ms-bmp)|application\/octet-stream|binary\/octet-stream|)$/i;
   // 폰은 그림이 보이는 자리의 크기를 주소 끝에 붙여 보낸다(__p=폭x높이). 리스에는 떼고 넘긴다.
   const SPOT = /[?&]__p=(\d{1,5})x(\d{1,5})$/;
   const spotOf = (u) => { const m = SPOT.exec(u); return m && (+m[1] || +m[2]) ? { w: +m[1], h: +m[2] } : null; };
   // 그림 하나를 보낸다. 폰이 이미 가진 것이면 304로 끝낸다.
   async function sendImage(req, res, headers, body, spot) {
     const sha = createHash('sha1').update(body).digest('hex');
-    const box = spot ? { w: Math.min(spot.w, phoneBox.w), h: Math.min(spot.h, phoneBox.h) } : phoneBox;
+    const box = spot ? { w: Math.min(spot.w, phoneBox.w), h: Math.min(spot.h, phoneBox.h), spot: true } : phoneBox;
     const small = await shrinker.shrink(body, box, sha).catch(() => null);
-    const out = { ...headers, etag: `"p-${sha}${small ? `-${box.w}x${box.h}` : ''}"`, vary: [headers.vary, 'Accept, Sec-Fetch-Dest'].filter(Boolean).join(', ') };
+    const out = { ...headers, etag: `"p2-${sha}${small ? `-${box.w}x${box.h}` : ''}"`, vary: [headers.vary, 'Accept, Sec-Fetch-Dest'].filter(Boolean).join(', ') };
     for (const k of ['content-length', 'last-modified', 'accept-ranges', 'content-md5']) delete out[k];
     if (String(req.headers['if-none-match'] || '').includes(out.etag)) { res.writeHead(304, out).end(); return; }
     if (small) out['content-type'] = 'image/webp';
