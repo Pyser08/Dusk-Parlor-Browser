@@ -327,3 +327,7 @@ RisuAI 호환 **혼합형 iOS/iPadOS 앱**. 화면 뼈대는 네이티브(Swift)
 - **찾은 문제와 고친 것**: 자동 시험 92건 가운데 8건이 두 번 다 실패했어요. 윈도우의 Chrome은 **다른 탭(그림 줄이는 탭)이 앞에 있을 때 화면 크기를 다시 정하면** 리스 화면의 프레임이 멈춰요(0.7초에 43장 → 1장). `setFocusEmulationEnabled`를 켜 두어도 그렇고, 가림 관련 Chrome 옵션으로도 안 고쳐져요. `Page.bringToFront`를 부르거나 새로 열면 풀려요. 맥에서는 멈추지 않아요. 그래서 폰 크기를 받을 때마다 리스 화면을 앞으로 불러요. 그림 줄이는 탭은 뒤로 가도 느려지지 않아요(42ms 그대로).
 - 깃허브의 윈도우는 '동작 줄이기'가 켜져 있어서 부드러운 스크롤이 한 번에 옮겨져요. 시험이 그것을 알아보게 했어요.
 - 고친 뒤: 미러 92, 중계 8, 출구 4 모두 통과(윈도우와 맥).
+
+### 도커와 Termux (2026-12-30, 맥의 도커 ARM64)
+- **도커: 됨.** PocketRisu 공식 이미지 옆에 미러 컨테이너(`node:24-slim` + apt chromium + `server/`)를 붙여 코드 연결, 다시 열기, PC 주소까지 확인했어요(`docker run`과 compose 둘 다). 요령: `network_mode: "service:risuai"`로 네트워크를 함께 써야 리스가 `127.0.0.1`로 열려요. 리스 쪽 `ports`를 `6001:7300`으로 바꾸면 쓰던 주소 그대로예요. `shm_size: 1gb`, 연결 정보가 남게 `/data`를 볼륨으로. 컨테이너는 PC의 와이파이 주소를 모르니 `PARLOR_WEB=http://<PC 주소>:6001`을 줘야 QR에 들어가요. `install.sh`는 리스 폴더가 있어야 해서 도커에서는 못 써요. 안 본 것: x86 컴퓨터, RisuAI·RisuBard 이미지, 앱으로 QR 연결.
+- **Termux: Termux 이미지(`termux/termux-docker`)에서는 됨, 진짜 안드로이드에서는 안 해 봄.** `pkg install nodejs-lts x11-repo` 다음 `pkg install chromium` 하고 `install.sh`를 그대로 돌리면 설치, `start_parlor.sh`로 켜기, 코드 연결까지 돼요(`process.platform`은 `android`, Chromium 159). 리스는 옆 컨테이너로 이어 준 흉내였어요. Chromium 프로세스가 14개라서, 안드로이드 12부터 있는 뒤쪽 프로세스 개수 제한(32개)이나 메모리 부족으로 꺼질 수 있어요(미확인). 같은 폰에서 리스와 앱을 함께 쓰면 폰이 Chromium까지 떠안아 오히려 무거워요. 남는 폰을 서버로 쓸 때만 뜻이 있어요.

@@ -64,6 +64,7 @@ PARLOR_TARGET=http://127.0.0.1:7777 PARLOR_PROFILE=.parlor-profile-risubard npm 
 - [x] 윈도우에서 설치하고 켜 보기(12-30, 깃허브의 윈도우 컴퓨터). PocketRisu와 RisuBard를 `install.bat`으로 깔고 코드로 연결해 리스 화면까지 봤고, 자동 시험 104건도 통과해요. `mirror-nopaint`에 `server/`를 고쳐 올리면 저절로 다시 돌아요(`.github/workflows/windows.yml`). 못 본 것: 공식 RisuAI(윈도우용으로 만들어 둔 서버판이 없음), 집에서 쓰는 PC의 방화벽 창과 검은 창에 뜨는 QR 글자.
 - [x] 윈도우에서 화면이 멈추던 것을 고친 것(f027355)을 `mirror`에 합치고, `main`의 README와 릴리스 설명의 윈도우 문구도 고침(12-30, 사용자가 시킴). 태그 `app-0.1.0`은 옮기지 않아서 릴리스의 소스 압축에는 이 고침이 없어요. 설치 파일은 `mirror`를 받으니 상관없어요.
 - [ ] 아카라이브에 글 올리기(사용자). 글과 사진은 저장소 밖 `/Users/home/dev/Dusk-Parlor-아카-v0.1.0/`에 있어요. 사진을 아카에 올려 받은 주소로 `v0.1.0-shots/…` 세 곳을 바꿔야 해요.
+- [ ] 도커용 `Dockerfile`과 compose 예시를 저장소와 README에 넣기(되는 것은 확인함, STATE.md '도커와 Termux'). Termux는 진짜 안드로이드에서 먼저 해 보기.
 있으면 좋은 것: 새 판이 나왔다고 앱과 서버에서 알려 주기, 컴퓨터를 켜면 저절로 켜지기, RisuAI에서 켜 둔 PC 화면이 폰에서 쓴 것을 덮지 않게 하기.
 
 0.1.0(2026-12-30, https://github.com/Pyser08/Dusk-Parlor-Browser/releases/tag/app-0.1.0): `mirror`의 837135b로 만든 APK(버전 번호 77)와 `install.bat`. 올린 파일 그대로 에뮬레이터에서 8자리 코드 연결, QR 연결, 옛 앱 위에 덮어 깔기(연결이 남음)를 확인했어요. 설명에 적은 한 줄 설치도 확인했어요(맥, PocketRisu). 다음 앱을 낼 때는 끝 숫자만 올려요(`server/package.json`).
