@@ -43,6 +43,7 @@ jobs:
         run: |
           cp "$GITHUB_WORKSPACE/docker/${{ matrix.file }}" .
           docker compose up -d --build
+          docker compose exec -T parlor node src/pair-cli.mjs | grep -q '코드 '
           node "$CHECK" docker:${{ matrix.port }} /tmp/shot.png
           docker compose exec -T risuai cat /app/save/mark.txt
       - name: 둘 다 갑자기 꺼졌다 켜지기, 새 컨테이너로 바꾸기
