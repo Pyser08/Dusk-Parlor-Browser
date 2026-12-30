@@ -240,14 +240,22 @@
     // 메뉴가 뜰 때는 누른 단추가 없어졌을 수 있어 자리를 미리 잰다
     if (press?.b) { const r = press.b.getBoundingClientRect(); press.at = [r.left + r.width / 2, r.top, r.bottom]; }
   }, true);
+  let eye = null, eyed = null;
+  const again = () => { if (press) { eye?.disconnect(); eyed = null; } else beside(q('[part=menu]')); };
+  document.addEventListener('load', (e) => { if (!press && e.target.localName === 'link') again(); }, true);
   function beside(m) {
-    if (!m || !press) return;
-    const [x, top, bottom] = press.at || [press.x, press.y, press.y];
+    if (!m) return;
+    // 메뉴가 열린 채로 들어왔으면 누른 자리를 모른다. 메뉴 단추가 있는 입력줄의 오른쪽 끝 위에 둔다.
+    // 막 들어왔을 때는 모양 파일이 덜 와서 입력줄이 엉뚱한 데 있을 수 있어, 모양이 오거나 크기가 바뀌면 다시 잰다
+    const c = !press && q('[part=composer]'), r = c && c.getBoundingClientRect();
+    if (c && c !== eyed) { eye?.disconnect(); eye = new ResizeObserver(again); eye.observe(eyed = c); }
+    const p = press || (r?.height ? { x: r.right - 28, y: innerHeight, at: [r.right - 28, r.top, r.bottom] } : { x: innerWidth, y: innerHeight, at: null });
+    const [x, top, bottom] = p.at || [p.x, p.y, p.y];
     for (const [k, v] of [['--tx', x], ['--ty', bottom], ['--tb', innerHeight - top]]) {
       const px = Math.round(v) + 'px';
       if (m.style.getPropertyValue(k) !== px) m.style.setProperty(k, px);
     }
-    m.toggleAttribute('data-low', press.y > innerHeight * 0.5);
+    m.toggleAttribute('data-low', p.y > innerHeight * 0.5);
   }
 
   // 메뉴가 떠 있을 때 바깥을 누르면 메뉴만 닫는다. 뒤에 있던 단추가 같이 눌리지 않게 한다
