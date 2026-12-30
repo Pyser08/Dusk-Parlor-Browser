@@ -93,11 +93,45 @@ export async function startMirror(o) {
     res.on('close', () => gz.destroy());
     return { write: (s) => { if (!gz.destroyed) gz.write(s); }, end: (s) => { if (!gz.destroyed) gz.end(s); } };
   };
+  // 플러그인의 모양 글(<style>)은 수백 KB인데 거의 바뀌지 않는다. 긴 것은 이름(해시)만 보내고,
+  // 폰은 그 이름으로 한 번만 받아 저장해 두고 다시 쓴다(/__parlor/text).
+  const LONG = 4096;
+  const texts = new Map(); // 해시 → { raw, br }
+  let textSize = 0;
+  const keepText = (v) => {
+    const h = createHash('sha1').update(v).digest('hex');
+    const had = texts.get(h);
+    if (had) { texts.delete(h); texts.set(h, had); return h; }
+    const raw = Buffer.from(v);
+    texts.set(h, { raw, br: null });
+    textSize += raw.length;
+    for (const [k, t] of texts) { if (textSize <= 32e6 || k === h) break; texts.delete(k); textSize -= t.raw.length; }
+    return h;
+  };
+  const lighten = (opsJson) => {
+    if (opsJson.length < LONG || !opsJson.includes('"n":"style"')) return null;
+    const x = new Set();
+    const walk = (n) => {
+      if (!n?.c) return;
+      for (const c of n.c) {
+        if (n.n === 'style' && c.t === 3 && c.v?.length > LONG) { c.x = keepText(c.v); delete c.v; x.add(c.x); } else walk(c);
+      }
+    };
+    const ops = JSON.parse(opsJson);
+    for (const op of ops) { if (op.root) walk(op.root); else if (op.c) walk(op); }
+    return x.size ? `"x":${JSON.stringify([...x])},"ops":${JSON.stringify(ops)}` : null;
+  };
   const broadcast = (f, opsJson) => {
     dbg('보냄', f, opsJson.slice(0, 80));
-    const line = `data: {"f":${JSON.stringify(f)},"ops":${opsJson}}\n\n`;
-    statSent(line.length, opsJson.slice(0, 40).match(/"op":"(\w+)"/)?.[1] || '?');
-    for (const res of clients) res.write(line);
+    if (!clients.size) return;
+    const line = (body) => `data: {"f":${JSON.stringify(f)},${body}}\n\n`;
+    const plain = `"ops":${opsJson}`;
+    let light = null;
+    for (const res of clients) {
+      const body = res.light ? (light ??= lighten(opsJson) || plain) : plain;
+      statSent(body.length, opsJson.slice(0, 40).match(/"op":"(\w+)"/)?.[1] || '?');
+      res.write(line(body));
+    }
   };
 
   // ── 프레임 표 (DESIGN-frames.md) ──
@@ -754,6 +788,7 @@ export async function startMirror(o) {
         // nginx 등 앞단 서버 뒤에 있어도 바로바로 가도록: 버퍼링 끄기(X-Accel-Buffering)·앞단에서 다시 압축하지 않기(no-transform).
         // 앞단 서버가 없으면 그냥 무시되는 헤더라 늘 붙인다.
         const out = openStream(req, res, { 'content-type': 'text/event-stream', 'cache-control': 'no-store, no-transform', connection: 'keep-alive', 'x-accel-buffering': 'no' });
+        out.light = url.searchParams.get('v') === '2'; // 긴 모양 글을 따로 받을 줄 아는 화면인지
         // 탭 하나를 한 번에 한 폰만 쓴다. 새로 연 폰(sid 없음)이 이전 폰을 끊고, 끊긴 폰이 자동 재연결(sid 있음)로
         // 다시 빼앗지는 않는다. 끊긴 폰은 '여기서 다시 열기'로 새로 열어야 되찾는다.
         const old = url.searchParams.get('sid');
@@ -875,6 +910,18 @@ export async function startMirror(o) {
           '서버 리수 DOM 노드 수': m.Nodes ?? '?',
           '연결된 폰': clients.size,
         }, null, 2));
+      } else if (p === '/__parlor/text') {
+        const t = texts.get(url.searchParams.get('h') || '');
+        if (!t) { res.writeHead(404, { 'cache-control': 'no-store' }).end(); return; }
+        const h = { 'content-type': 'text/plain; charset=utf-8', 'x-content-type-options': 'nosniff', 'cache-control': 'private, max-age=31536000, immutable', vary: 'accept-encoding' };
+        if (/\bbr\b/i.test(String(req.headers['accept-encoding'] || ''))) {
+          t.br ||= new Promise((ok, no) => zlib.brotliCompress(t.raw, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 7, [zlib.constants.BROTLI_PARAM_MODE]: zlib.constants.BROTLI_MODE_TEXT } }, (e, b) => (e ? no(e) : ok(b))));
+          const b = await t.br;
+          res.writeHead(200, { ...h, 'content-encoding': 'br', 'content-length': b.length }).end(b);
+        } else if (canGzip(req)) {
+          const b = zlib.gzipSync(t.raw);
+          res.writeHead(200, { ...h, 'content-encoding': 'gzip', 'content-length': b.length }).end(b);
+        } else res.writeHead(200, { ...h, 'content-length': t.raw.length }).end(t.raw);
       } else if (p === '/__parlor/blob') {
         // 읽기만 하므로 누르기 줄(enqueue)과 따로 처리한다. 그림이 많아도 누르기가 밀리지 않게.
         const b = await blobLimited(url.searchParams.get('u') || '');

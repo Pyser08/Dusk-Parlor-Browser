@@ -285,12 +285,14 @@
     const box = (el) => { const r = el.getBoundingClientRect(); return [Math.max(el.offsetWidth || 0, r.width), Math.max(el.offsetHeight || 0, r.height)]; };
     // 이 요소에 필요한 크기. 그림 크기대로 놓이는 것은 줄이면 배치가 달라지므로 정하지 않는다
     function need(j) {
-      if (j.plain) return null;
       const c = j.el.ownerDocument.defaultView?.getComputedStyle(j.el);
       if (!c || /pixelated|crisp/.test(c.imageRendering)) return null;
-      if (j.back ? !/^(cover|contain|100%( 100%| auto)?)$/.test(c.backgroundSize) : /none|scale-down/.test(c.objectFit)) return null;
-      const [w, h] = box(j.el).map((x) => step(x * px()));
-      return (w || h) && w < 1e5 && h < 1e5 ? { w, h } : null;
+      if (j.back ? !/^(cover|contain|100%( 100%| auto)?)$/.test(c.backgroundSize) : c.objectFit === 'none') return null;
+      const [w, h] = j.wide ? [0, 0] : box(j.el).map((x) => step(x * px()));
+      if ((w || h) && w < 1e5 && h < 1e5) return { w, h };
+      // 받아 봐야 자리가 정해지는 그림은 화면 폭이면 넉넉하다
+      const all = step(innerWidth * px());
+      return j.back || all >= 1e5 ? null : { w: all, h: 0 };
     }
     const poor = (el, b) => { if (b.full) return false; const [w, h] = box(el); return b.w < w * px() * 0.7 && b.h < h * px() * 0.7; };
     const seen = new IntersectionObserver((es) => {
@@ -331,8 +333,8 @@
         best.set(u, { src, w, h, full: !ok || !n || !(Math.abs(w - n.w) < 2 || Math.abs(h - n.h) < 2) });
         if (valid(j)) {
           show(j);
-          // 그림 크기대로 늘어나는 자리였으면 줄이지 않은 것으로 다시 받는다
-          if (n && !j.back && !best.get(u).full && was[0] >= 8 && box(j.el)[0] > was[0] + 2) { j.plain = true; best.delete(u); }
+          // 그림 크기대로 늘어나는 자리였으면 화면 폭에 맞춘 것으로 다시 받는다
+          if (n && !j.back && !j.wide && !best.get(u).full && was[0] >= 8 && box(j.el)[0] > was[0] + 2) { j.wide = true; best.delete(u); }
           if (j.urls.every((x) => best.has(x))) { j.done = true; j.more = false; want.delete(j); grown.observe(j.el); }
         }
         pump();
@@ -354,7 +356,7 @@
     function hang(el, v, urls, back) {
       const map = back ? backs : pics, old = map.get(el);
       if (old && old.urls.join('\n') === urls.join('\n')) { old.v = v; if (back || old.done) show(old); return; }
-      const j = { el, v, urls, back, done: false, plain: false, more: false, alt: null };
+      const j = { el, v, urls, back, done: false, wide: false, more: false, alt: null };
       map.set(el, j);
       if (urls.every((u) => best.has(u))) { j.done = true; show(j); grown.observe(el); return; }
       if (back) show(j);
@@ -377,6 +379,34 @@
     }
     const off = (el, k) => { if (k === 'src') pics.delete(el); if (k === 'style') backs.delete(el); };
     return { put, off, pump, busy: () => live.size };
+  })();
+
+  // ── 긴 모양 글 ── 서버는 이름만 보내고, 폰은 처음 한 번만 받아 둔다(브라우저 저장소에 남아 다음에 켤 때도 쓴다).
+  // 받는 동안 온 화면 변화는 차례를 지켜 기다린다(모양 없이 먼저 그리면 화면이 번쩍인다).
+  const Texts = (() => {
+    const have = new Map(), going = new Map();
+    let line = Promise.resolve(), n = 0;
+    const load = (h) => {
+      if (have.has(h)) return null;
+      if (!going.has(h)) going.set(h, (async () => {
+        for (let i = 0; i < 3; i++) {
+          const r = await fetch('/__parlor/text?h=' + h, { signal: AbortSignal.timeout(15000) }).catch(() => null);
+          const v = r?.ok ? await r.text().catch(() => null) : null;
+          if (v != null) { if (have.size > 80) have.delete(have.keys().next().value); have.set(h, v); break; }
+          await new Promise((k) => setTimeout(k, 400));
+        }
+        going.delete(h);
+      })());
+      return going.get(h);
+    };
+    /** 필요한 글을 갖춘 뒤 fn을 부른다. 앞에 기다리는 것이 없고 다 있으면 바로 부른다 */
+    const then = (hs, fn) => {
+      const need = (hs || []).map(load).filter(Boolean);
+      if (!n && !need.length) return fn();
+      n++;
+      line = line.then(() => Promise.all(need)).then(() => { n--; fn(); }).catch((e) => console.warn('[parlor]', e));
+    };
+    return { get: (h) => have.get(h) ?? '', then };
   })();
 
   const docs = new Map(); // 프레임 키 → Doc
@@ -417,7 +447,7 @@
 
     function build(o) {
       let n;
-      if (o.t === 3) n = document.createTextNode(o.v);
+      if (o.t === 3) n = document.createTextNode(o.x ? Texts.get(o.x) : o.v);
       else if (o.t !== 1) n = document.createComment('');
       else {
         try {
@@ -862,7 +892,7 @@
   const again = (ms) => { es?.close(); es = null; line.abort(); line = new AbortController(); if (gone) return; UI.offline(true); clearTimeout(wait); wait = setTimeout(connect, ms); };
   const connect = () => {
     seen = Date.now();
-    const e = (es = new EventSource('/__parlor/stream' + (sid ? '?sid=' + encodeURIComponent(sid) : '')));
+    const e = (es = new EventSource('/__parlor/stream?v=2' + (sid ? '&sid=' + encodeURIComponent(sid) : '')));
     e.addEventListener('hello', (m) => { seen = Date.now(); try { sid = JSON.parse(m.data).sid; gotSid(); } catch {} UI.offline(false); });
     e.addEventListener('ping', () => { seen = Date.now(); });
     e.addEventListener('bye', () => { gone = true; e.close(); UI.offline(false); UI.kicked(); });
@@ -870,7 +900,7 @@
       seen = Date.now();
       let msg;
       try { msg = JSON.parse(m.data); } catch { return; }
-      if (msg && Array.isArray(msg.ops)) onMessage(msg);
+      if (msg && Array.isArray(msg.ops)) Texts.then(msg.x, () => onMessage(msg));
     };
     e.onerror = () => { if (e === es) again(1000); };
   };

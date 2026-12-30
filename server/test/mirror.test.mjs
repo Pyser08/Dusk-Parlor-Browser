@@ -816,6 +816,32 @@ test('nginx 같은 앞단 서버가 화면 스트림을 모아 두지 않도록 
   }
 });
 
+test('긴 모양 글은 이름만 보내고, 폰은 한 번만 받아 다시 씀', async () => {
+  await tab.send('Page.reload');
+  await waitFor(`!!document.querySelector('#b')`);
+  const css = (c) => `#lg{color:${c}}` + '/* 긴 모양 글 */'.repeat(1500);
+  await mirror.evaluate(`(() => { const s = document.createElement('style'); s.id = 'ls'; s.textContent = ${JSON.stringify(css('rgb(1, 2, 3)'))}; document.head.append(s); const d = document.createElement('div'); d.id = 'lg'; d.textContent = '글'; document.body.append(d); })()`);
+  await waitFor(`!!document.querySelector('#lg')`);
+  // 글보다 모양이 늦게 오지 않는다
+  assert.equal(await evalOn(`getComputedStyle(document.querySelector('#lg')).color`), 'rgb(1, 2, 3)');
+  assert.equal(await evalOn(`document.querySelector('#ls').textContent.length`), css('rgb(1, 2, 3)').length);
+  const got = `performance.getEntriesByType('resource').filter((e) => e.name.includes('__parlor/text')).map((e) => e.transferSize)`;
+  assert.ok((await evalOn(got)).length >= 1);
+  // 다시 열면 저장해 둔 것을 쓴다(인터넷으로 받은 양 0)
+  await tab.send('Page.reload');
+  await waitFor(`!!document.querySelector('#lg') && getComputedStyle(document.querySelector('#lg')).color === 'rgb(1, 2, 3)'`);
+  const again = await evalOn(got);
+  assert.ok(again.length >= 1 && again.every((n) => n === 0), JSON.stringify(again));
+  // 바뀌면 새 것이 온다. 바로 뒤에 온 변화도 순서대로 보인다
+  await mirror.evaluate(`document.querySelector('#ls').textContent = ${JSON.stringify(css('rgb(4, 5, 6)'))}; 1`);
+  await mirror.evaluate(`document.querySelector('#lg').textContent = '다음'; 1`);
+  await waitFor(`document.querySelector('#lg').textContent === '다음'`);
+  assert.equal(await evalOn(`getComputedStyle(document.querySelector('#lg')).color`), 'rgb(4, 5, 6)');
+  await mirror.evaluate(`document.querySelector('#ls').remove(); document.querySelector('#lg').remove()`);
+  // 로그인하지 않으면 못 받고, 이 방식을 모르는 옛 화면에는 글을 그대로 보낸다
+  assert.equal((await fetch(`http://127.0.0.1:${mirror.port}/__parlor/text?h=x`)).status, 401);
+});
+
 test('폰으로 가는 화면 내용과 글 파일을 압축해 보내되 바로바로 도착함', async () => {
   const cookie = await loginCookie();
   const get = (path, enc) => new Promise((ok, no) => {
