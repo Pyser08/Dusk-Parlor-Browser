@@ -1477,12 +1477,17 @@ const guessBox = `(() => {
   d.innerHTML = '<button id="gm" style="width:120px;height:40px">차림표</button><div id="gs"></div>';
   document.body.append(d); window.INNER = 0; window.HOW = 'same';
   gm.onclick = () => {
-    const old = document.querySelector('#gs .panel');
     if (HOW === 'none') return;
+    if (HOW === 'late' && !document.querySelector('#gs .panel')) return void setTimeout(show, 1000);
+    show();
+  };
+  const show = () => {
+    const old = document.querySelector('#gs .panel');
     if (old) return old.remove();
     const p = document.createElement('div'); p.className = 'panel';
-    p.innerHTML = '<button class="inner" style="width:120px;height:40px">안쪽</button><input class="key" type="password" value="비밀-열쇠"><p class="word">' + (HOW === 'same' ? '첫 글' : '다른 글') + '</p>' + (HOW === 'same' ? '' : '<p class="more">더 있음</p>');
+    p.innerHTML = '<button class="inner" style="width:120px;height:40px">안쪽</button><input class="key" type="password" value="비밀-열쇠"><p class="word">' + (HOW !== 'other' ? '첫 글' : '다른 글') + '</p>' + (HOW !== 'other' ? '' : '<p class="more">더 있음</p>');
     p.querySelector('.inner').onclick = () => { INNER++; };
+    if (HOW === 'two') { const u = document.createElement('ul'); u.className = 'rows'; u.textContent = ' '; p.append(u); setTimeout(() => u.prepend(...[1, 2, 3, 4, 5].map((i) => { const li = document.createElement('li'); li.className = 'cell'; li.textContent = '칸 ' + i; return li; })), 80); }
     document.querySelector('#gs').append(p);
   };
 })()`;
@@ -1526,6 +1531,33 @@ test('기억과 진짜가 다르면 진짜대로 고치고, 아무 일도 없었
   await nap(150);
   assert.ok(await evalOn(`!!document.querySelector('.panel')`));
   await waitFor(`!document.querySelector('.panel')`, 4000);
+});
+
+test('원래 늦게 뜨는 것은 진짜가 올 때까지 기다리고, 도중에 되돌려 깜빡이지 않음', async () => {
+  await mirror.evaluate(guessBox); await mirror.evaluate(`HOW = 'late'; 1`);
+  await waitFor(`!!document.querySelector('#gm') && !document.querySelector('.panel')`);
+  await evalOn(`Parlor.book.clear(); 1`); // 앞 시험의 기억(바로 뜨던 때)은 잊는다
+  await tap('#gm'); await waitFor(`!!document.querySelector('.panel')`); await nap(600);
+  await tap('#gm'); await waitFor(`!document.querySelector('.panel')`); await nap(600);
+  await tap('#gm');
+  await waitFor(`!!document.querySelector('.panel')`, 300);
+  const gone = await evalOn(`new Promise((ok) => { let n = 0; const go = setInterval(() => { if (!document.querySelector('.panel')) n++; }, 16); setTimeout(() => { clearInterval(go); ok(n); }, 1800); })`);
+  assert.equal(gone, 0);
+  assert.equal(await evalOn(`[...document.querySelectorAll('*')].filter((n) => n._g).length`), 0, '진짜가 이어받아야 함');
+});
+
+test('빈 목록이 먼저 오고 칸이 뒤따라와도 먼저 그린 칸을 버리지 않음', async () => {
+  await mirror.evaluate(guessBox); await mirror.evaluate(`HOW = 'two'; 1`);
+  await waitFor(`!!document.querySelector('#gm') && !document.querySelector('.panel')`);
+  await evalOn(`Parlor.book.clear(); 1`);
+  await tap('#gm'); await waitFor(`document.querySelectorAll('.rows .cell').length === 5`); await nap(600);
+  await tap('#gm'); await waitFor(`!document.querySelector('.panel')`); await nap(600);
+  await tap('#gm');
+  await waitFor(`document.querySelectorAll('.rows .cell').length === 5`, 300);
+  await evalOn(`window.CELLS = [...document.querySelectorAll('.rows .cell')]; 1`);
+  await waitFor(`![...document.querySelectorAll('*')].some((n) => n._g)`, 5000);
+  await nap(300);
+  assert.deepEqual(await evalOn(`[...document.querySelectorAll('.rows .cell')].map((n) => [n.textContent, CELLS.includes(n)])`), [1, 2, 3, 4, 5].map((i) => ['칸 ' + i, true]));
 });
 
 test('보내기처럼 말이 늘어나는 것은 먼저 그리지 않음', async () => {

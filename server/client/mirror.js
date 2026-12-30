@@ -954,7 +954,8 @@
       } catch (x) { if (x !== 0) console.warn('[parlor]', x); return; }
       if (moved || born) { const r = moved ? out[0] : out.find((x) => x.at?.deref()?.contains(L)); here = r ? { r, n: r.at, seen: marks(L), t: out } : null; }
       if (!out.length) return;
-      const span = Math.max(0, w.last - w.first), memo = (t, n) => ({ t, n, span, home: JSON.stringify(t.map((r) => r.p)) });
+      // lag: 누른 뒤 처음 바뀔 때까지. 먼저 그린 것이면 앞의 기억에서 이어받는다
+      const span = Math.max(0, w.last - w.first), lag = w.used ? w.used.lag || 0 : Math.max(0, w.first - w.at), memo = (t, n) => ({ t, n, span, lag, home: JSON.stringify(t.map((r) => r.p)) });
       const news = [memo(out, count)];
       // 대화 화면이 처음 생긴 것이면, 다음에는 다른 대화에서 옮겨 올 수 있다. 그때 쓸 것도 함께 적는다
       if (born && !w.inBox) try {
@@ -1145,7 +1146,7 @@
       const now = performance.now(), calm = now - g.late;
       // 대화를 옮긴 것은 조금씩 나눠 오고 얼마나 올지 모르므로, 오던 것이 잠깐 멎을 때까지 기다린다
       const all = g.whole.length ? g.hit && calm > 130 : !g.need.size && g.got >= g.m.n * 0.9;
-      const till = g.did + (g.fast ? 60 : g.whole.length ? 2500 : Math.min(1500, g.m.span * 2 + (g.q.length ? 250 : 700)));
+      const till = g.did + (g.fast ? 60 : g.whole.length ? 2500 : Math.min(4000, g.m.span * 2 + (g.m.lag || 0) * 1.5 + g.m.n / 4 + (g.q.length ? 250 : 700))); // 크거나 늦게 뜨는 것은 더 기다린다. 일찍 되돌리면 깜빡인다
       if (all || now >= till) return land();
       clearTimeout(g.timer);
       g.timer = setTimeout(look, Math.min(till - now, g.whole.length && g.hit ? 135 - calm : 1e9) + 5);
@@ -1160,11 +1161,17 @@
       // 이미 맞춘 요소의 자식 목록은 마지막에 한 번만 화면에 넣는다. 도중에 떼면 움직임과 스크롤이 처음으로 돌아간다
       const pool = (p) => { let l = pools.get(p); if (!l) pools.set(p, (l = { a: kin(p).filter((c) => c._g === g), q: 0 })); return l; };
       const fits = (n, o) => (o.n ? n._o.n === o.n && n._o.ns === o.ns && attrOf(n._o, 'class') === attrOf(o, 'class') : !n._o.n && !!n._o.t === !!o.t);
+      // 차례대로 짝을 찾는다. 뒤에 없으면 앞에서 지나친 것도 본다. 목록이 빈 채로 먼저 오고 칸이 뒤따라오기도 하는데,
+      // 그때 끝에 있는 빈 글자가 먼저 짝지어지면서 칸들을 지나치기 때문이다
+      const seek = (a, from, o) => { for (let q = from; q < a.length; q++) if (a[q]._g === g && fits(a[q], o)) return q; for (let q = 0; q < from; q++) if (a[q]._g === g && fits(a[q], o)) return q; return -1; };
+      const after = (a, from, q, o) => { if (q < from) return from; if (!o.n) for (let j = from; j < q; j++) if (a[j]._o.n) return from; return q + 1; }; // 글이 요소를 건너뛰어 짝지어졌으면 자리는 그대로 둔다
       const take = (l, o) => {
         const no = o.n && l.a.some((c) => c._g === g && talks(c)) ? noIn(o) : null;
         if (no != null) { const c = l.a.find((x) => x._g === g && noOf(x) === no); if (c && c._o.n === o.n) return adopt(c, o); return make(o); }
-        for (let q = l.q; q < l.a.length; q++) if (l.a[q]._g === g && fits(l.a[q], o)) { l.q = q + 1; return adopt(l.a[q], o); }
-        return make(o);
+        const q = seek(l.a, l.q, o);
+        if (q < 0) return make(o);
+        l.q = after(l.a, l.q, q, o);
+        return adopt(l.a[q], o);
       };
       const wear = (n, old, o) => {
         const A = old.a || [], B = o.a || [];
@@ -1185,8 +1192,10 @@
         let q = 0;
         const arr = rk.map((c) => {
           if (many) { const no = noOf(c), m = no != null && z.find((x) => x._g === g && noOf(x) === no); if (m) return trade(c, m); return c; }
-          for (let j = q; j < z.length; j++) if (fits(z[j], c._o)) { q = j + 1; return trade(c, z[j]); }
-          return c;
+          const j = seek(z, q, c._o);
+          if (j < 0) return c;
+          q = after(z, q, j, c._o);
+          return trade(c, z[j]);
         });
         if (arr.length !== z.length || arr.some((c, j) => c !== z[j])) setKids(s, arr);
         return s;
@@ -1206,6 +1215,7 @@
         if ('v' in o && !posted.get(n)?.length) later.push(() => setVal(n, o));
         return n;
       }
+      const lost = g.todo.size && [...g.todo.values()].filter((d) => d.size).length;
       guess = null;
       const ops = g.q.flat(), due = (n, k) => !!g.todo.get(n)?.delete(k);
       detached = g.off;
@@ -1254,7 +1264,7 @@
       Pics.pump();
       refence(); warm();
       if (key === 'top') told(ops.filter((o) => o.op !== 'did'));
-      say(`맞춤: 다른 것 ${miss}, 기다림 ${Math.round(performance.now() - g.at)}ms`);
+      say(`맞춤: 다른 것 ${miss}, 받은 것 ${ops.length}, 앞서 남은 것 ${lost}, 기다림 ${Math.round(performance.now() - g.at)}ms`);
       if (miss > Math.max(12, g.m.n * 0.15)) Parlor.missed++;
       g.free();
       attachFrames();
