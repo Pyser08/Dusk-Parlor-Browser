@@ -842,6 +842,17 @@ test('긴 모양 글은 이름만 보내고, 폰은 한 번만 받아 다시 씀
   assert.equal((await fetch(`http://127.0.0.1:${mirror.port}/__parlor/text?h=x`)).status, 401);
 });
 
+test('서버가 새로워지면 떠 있던 화면도 저절로 새로 열림', async () => {
+  await tab.send('Page.reload');
+  await waitFor(`!!document.querySelector('#b')`);
+  // 옛 화면 코드가 이으면 '새로 고침' 표를 받는다. 지금 코드에는 가지 않는다
+  const first = (u) => evalOn(`(async () => { const c = new AbortController(); const r = await fetch('${u}', { signal: c.signal }); const d = r.body.getReader(), t = new TextDecoder(); let s = ''; while (!s.includes('"snap"')) s += t.decode((await d.read()).value, { stream: true }); c.abort(); return s; })()`);
+  assert.match(await first('/__parlor/stream'), /"refresh"/);
+  assert.doesNotMatch(await first('/__parlor/stream?v=2'), /"refresh"/);
+  await tab.send('Page.reload');
+  await waitFor(`!!document.querySelector('#b')`);
+});
+
 test('폰으로 가는 화면 내용과 글 파일을 압축해 보내되 바로바로 도착함', async () => {
   const cookie = await loginCookie();
   const get = (path, enc) => new Promise((ok, no) => {

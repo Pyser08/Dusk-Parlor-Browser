@@ -7,7 +7,8 @@
 //    JPEG가 크고 바꿔서 30% 넘게 줄 때만 바꾼다.
 //  · 움직이는 그림(GIF·APNG·움직이는 WebP)은 40KB가 넘으면 움직임을 살린 채 자리에 맞춰 줄인다. SVG, AVIF: 그대로 보낸다.
 //  · 폰이 보이는 자리의 크기를 알려 주면 거기에, 아니면 폰 화면을 가득 채우는 크기에 맞춰 줄인다.
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
+import http from 'node:http';
 import { mkdirSync, readFileSync, writeFileSync, readdirSync, statSync, rmSync, renameSync } from 'node:fs';
 import path from 'node:path';
 import { openPage } from './cdp.mjs';
@@ -181,35 +182,55 @@ export function createShrinker({ cdp, dir }) {
     if (++writes % 200 === 0) prune();
   };
 
-  const closeTab = () => { const t = tab; tab = null; t?.then((x) => { x.off?.(); return cdp.send('Target.closeTarget', { targetId: x.targetId }); }).catch(() => {}); };
-  // 움직이는 그림을 푸는 기능(ImageDecoder)은 https나 localhost 주소에서만 켜진다. 인터넷에 나가지 않게 빈 화면을 직접 준다.
+  const closeTab = () => { const t = tab; tab = null; t?.then((x) => cdp.send('Target.closeTarget', { targetId: x.targetId })).catch(() => {}); };
+  // 그림은 이 컴퓨터 안에서만 열리는 작은 문(127.0.0.1, 아무도 모르는 이름)으로 주고받는다.
+  // 글자(base64)로 바꿔 넣으면 옮기는 시간이 줄이는 시간의 두 배가 넘었다. localhost 주소라 ImageDecoder도 켜진다.
+  const secret = randomBytes(18).toString('base64url');
+  const bins = new Map(); // 번호 → { b, out }
+  let door = null, seq = 0;
+  const openDoor = () => (door ||= new Promise((ok, no) => {
+    const s = http.createServer((req, res) => {
+      const [, k, way, id] = req.url.split('/');
+      const job = bins.get(id);
+      if (k !== secret) { res.writeHead(404).end(); return; }
+      if (!way) { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end('<!doctype html>'); return; }
+      if (!job) { res.writeHead(404).end(); return; }
+      if (req.method === 'GET') { res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': job.b.length, 'cache-control': 'no-store' }).end(job.b); return; }
+      const parts = [];
+      req.on('data', (d) => parts.push(d));
+      req.on('end', () => { job.out = Buffer.concat(parts); res.writeHead(204).end(); });
+    });
+    s.on('error', (e) => { door = null; no(e); });
+    s.listen(0, '127.0.0.1', () => { s.unref(); ok(s); });
+  }));
   async function openTab() {
+    const s = await openDoor();
     const t = await openPage(cdp, 'about:blank');
-    t.off = t.on((e) => { if (e.method === 'Fetch.requestPaused') t.send('Fetch.fulfillRequest', { requestId: e.params.requestId, responseCode: 200, responseHeaders: [{ name: 'content-type', value: 'text/html' }], body: '' }).catch(() => {}); });
-    await t.send('Fetch.enable', { patterns: [{ urlPattern: 'http*' }] });
-    await t.send('Page.navigate', { url: 'https://parlor.invalid/' });
+    await t.send('Page.navigate', { url: `http://127.0.0.1:${s.address().port}/${secret}/` });
     await t.send('Runtime.evaluate', { expression: `window.still = ${still}; window.moving = ${moving}; 1` });
     return t;
   }
   async function encode(b, p, box) {
     clearTimeout(idle);
     const mine = (tab ||= openTab());
+    const id = String(++seq), job = { b, out: null };
+    bins.set(id, job);
     let timer;
     try {
       const t = await mine;
       const run = t.send('Runtime.evaluate', { awaitPromise: true, returnByValue: true, expression: `(async () => {
-        const u = Uint8Array.from(atob(${JSON.stringify(b.toString('base64'))}), (c) => c.charCodeAt(0));
-        const a = await ${p.anim ? 'moving' : 'still'}(u, ${JSON.stringify({ w: box.w, h: box.h, q: p.q, type: p.anim })});
-        let s = '';
-        for (let i = 0; a && i < a.length; i += 32768) s += String.fromCharCode(...a.subarray(i, i + 32768));
-        return btoa(s);
+        const r = await fetch('/${secret}/in/${id}');
+        const a = await ${p.anim ? 'moving' : 'still'}(new Uint8Array(await r.arrayBuffer()), ${JSON.stringify({ w: box.w, h: box.h, q: p.q, type: p.anim })});
+        if (!a) return false;
+        return (await fetch('/${secret}/out/${id}', { method: 'POST', body: a })).ok;
       })()` });
       const r = await Promise.race([run, new Promise((_, no) => { timer = setTimeout(() => no(new Error('시간 초과')), (p.anim ? 60000 : 20000) + b.length / 500); })]);
-      return r.result?.value && typeof r.result.value === 'string' ? Buffer.from(r.result.value, 'base64') : null;
+      return r.result?.value === true ? job.out : null;
     } catch (e) {
       if (tab === mine) closeTab(); // 탭이 죽었거나 멈췄으면 다음에 새로 연다
       throw e;
     } finally {
+      bins.delete(id);
       clearTimeout(timer);
       idle = setTimeout(() => { if (!active) closeTab(); }, 60000); // 안 쓰면 닫아 메모리를 돌려준다
       idle.unref?.();
@@ -243,5 +264,5 @@ export function createShrinker({ cdp, dir }) {
     inflight.set(key, job);
     return job;
   }
-  return { shrink, stats, close: () => { clearTimeout(idle); } };
+  return { shrink, stats, close: () => { clearTimeout(idle); door?.then((s) => { s.close(); s.closeAllConnections(); }).catch(() => {}); } };
 }

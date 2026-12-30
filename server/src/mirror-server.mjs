@@ -797,7 +797,13 @@ export async function startMirror(o) {
         const mine = { sid: old || randomBytes(9).toString('base64url'), res: out, key: sessionOf(req) };
         current = mine;
         owner = mine.sid;
-        out.write(`event: hello\ndata: ${JSON.stringify({ sid: mine.sid })}\n\n`);
+        out.write(`event: hello\ndata: ${JSON.stringify({ sid: mine.sid, v: clientJs().tag })}\n\n`);
+        // 서버가 새로워졌는데 폰이 옛 화면 코드로 다시 이었으면 화면을 새로 열게 한다. 앱을 껐다 켜지 않아도 되게.
+        // 지금 코드는 위의 v를 보고 스스로 열고, 그것을 모르는 옛 코드에는 '새로 고침' 표를 화면에 넣어 준다.
+        if (!out.light && /\/__parlor\/?(\?|$)/.test(String(req.headers.referer || ''))) {
+          const el = (i, n, a, c) => ({ i, t: 1, n, a, c });
+          out.write(`data: ${JSON.stringify({ f: 'top', ops: [{ op: 'snap', title: '', root: el(1, 'html', [], [el(2, 'head', [], [el(3, 'meta', [['http-equiv', 'refresh'], ['content', '0']], [])]), el(4, 'body', [], [])]) }] })}\n\n`);
+        }
         if (o.dusk && !state.duskHintDone) out.write(`data: ${JSON.stringify({ f: 'top', ops: [{ op: 'duskhint' }] })}\n\n`);
         clients.add(out);
         // 새로 연 화면에는 전에 띄운 '파일을 골라 주세요'가 없으니, 기다리던 것은 취소로 끝낸다
@@ -978,6 +984,7 @@ export async function startMirror(o) {
       for (const res of clients) res.end();
       stopFinders();
       far?.close();
+      shrinker?.close();
       const closed = new Promise((r) => server.close(r));
       for (const s of socks) s.destroy();
       await closed;

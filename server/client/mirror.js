@@ -901,22 +901,41 @@
   // 끊기면 같은 sid로 다시 붙고, 붙을 때마다 서버가 전체 화면을 다시 보낸다.
   // 그 사이 다른 폰이 탭을 가져갔으면 서버가 bye를 보내고, 그때는 다시 붙지 않는다.
   let es = null, seen = Date.now(), gone = false, wait = 0;
-  const again = (ms) => { es?.close(); es = null; line.abort(); line = new AbortController(); if (gone) return; UI.offline(true); clearTimeout(wait); wait = setTimeout(connect, ms); };
+  let tell = 0, fails = 0, ver = '';
+  const again = (ms) => {
+    es?.close(); es = null; line.abort(); line = new AbortController();
+    if (gone) return;
+    // 금방 다시 이어지면 알리지 않는다
+    tell ||= setTimeout(() => UI.offline(true), 900);
+    clearTimeout(wait); wait = setTimeout(connect, ms);
+  };
+  const back = () => { clearTimeout(tell); tell = 0; fails = 0; UI.offline(false); };
   const connect = () => {
     seen = Date.now();
     const e = (es = new EventSource('/__parlor/stream?v=2' + (sid ? '&sid=' + encodeURIComponent(sid) : '')));
-    e.addEventListener('hello', (m) => { seen = Date.now(); try { sid = JSON.parse(m.data).sid; gotSid(); } catch {} UI.offline(false); });
+    e.addEventListener('hello', (m) => {
+      seen = Date.now();
+      try {
+        const d = JSON.parse(m.data);
+        // 잇는 사이에 서버가 새로워졌으면 화면도 새것으로 연다
+        if (ver && d.v && d.v !== ver) { gone = true; e.close(); location.reload(); return; }
+        ver = d.v || ver;
+        sid = d.sid; gotSid();
+      } catch {}
+      back();
+    });
     e.addEventListener('ping', () => { seen = Date.now(); });
-    e.addEventListener('bye', () => { gone = true; e.close(); UI.offline(false); UI.kicked(); });
+    e.addEventListener('bye', () => { gone = true; e.close(); back(); UI.kicked(); });
     e.onmessage = (m) => {
       seen = Date.now();
       let msg;
       try { msg = JSON.parse(m.data); } catch { return; }
       if (msg && Array.isArray(msg.ops)) Texts.then(msg.x, () => onMessage(msg));
     };
-    e.onerror = () => { if (e === es) again(1000); };
+    e.onerror = () => { if (e === es) again(fails++ ? 1000 : 0); };
   };
-  // 폰이나 서버가 잠들었다 깨면 끊긴 줄도 모르고 옛 화면에 머문다. 신호가 멎었거나 화면을 다시 켜면 물어보고, 답이 없으면 새로 잇는다.
+  // 폰이나 서버가 잠들었다 깨면 끊긴 줄도 모르고 옛 화면에 머문다. 화면을 다시 켰을 때 신호(15초마다)를 놓쳤으면 묻지 않고 바로 새로 잇고,
+  // 방금까지 신호가 왔으면 물어보고 답이 없을 때만 새로 잇는다.
   let asking = false;
   const check = async () => {
     if (gone || !es || !sid || asking) return;
@@ -931,7 +950,7 @@
   };
   setInterval(() => { if (!document.hidden && Date.now() - seen > 35000) again(0); }, 5000);
   // 다른 기기가 가져간 화면도, 이 기기를 다시 켜면 묻지 않고 이어받는다
-  document.addEventListener('visibilitychange', () => { if (document.hidden) return; if (gone) location.reload(); else check(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) return; if (gone) location.reload(); else if (Date.now() - seen > 17000) again(0); else check(); });
   addEventListener('online', check);
   stale = check;
   connect();
