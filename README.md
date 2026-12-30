@@ -3,7 +3,7 @@
 RisuAI, PocketRisu, RisuBard를 **내 서버에서 돌리고, 폰에는 화면만 보내는** 앱이에요.
 폰이 리스를 직접 실행하지 않아서 가볍고, 앱을 나갔다 와도 처음부터 다시 불러오지 않아요.
 
-> **지금은 시험판이에요.** 쓰기 전에 리스 데이터를 꼭 백업해 주세요.
+> **0.1.0, 처음 나온 판이에요.** 쓰기 전에 리스 데이터를 꼭 백업해 주세요. 여러 기종의 진짜 폰에서는 아직 확인하지 못했어요.
 
 [**안드로이드 앱 받기**](https://github.com/Pyser08/Dusk-Parlor-Browser/releases) · [문제 알리기](https://github.com/Pyser08/Dusk-Parlor-Browser/issues)
 
@@ -45,7 +45,7 @@ RisuAI, PocketRisu, RisuBard를 **내 서버에서 돌리고, 폰에는 화면�
 curl -fsSL https://raw.githubusercontent.com/Pyser08/Dusk-Parlor-Browser/mirror/server/install.sh | bash
 ```
 
-**윈도우**(아직 시험해 보지 못했어요): [받는 곳](https://github.com/Pyser08/Dusk-Parlor-Browser/releases)의 `install.bat`을 리스 폴더에 넣고 더블클릭해요.
+**윈도우**: [받는 곳](https://github.com/Pyser08/Dusk-Parlor-Browser/releases)의 `install.bat`을 리스 폴더에 넣고 더블클릭해요. PocketRisu와 RisuBard로 확인했어요(집에서 쓰는 PC가 아니라 시험용 컴퓨터예요). RisuAI는 윈도우에서 아직 못 해 봤어요.
 
 - **pm2로 리스를 켜고 있었다면** 미러가 `dusk-parlor`라는 이름으로 따로 등록돼요. 설치가 끝나면 QR과 코드가 바로 나와요.
 - **pm2가 없으면** 리스 폴더에 `start_parlor` 파일이 생겨요. 앞으로는 이 파일로 켜면 QR과 코드가 나와요.
