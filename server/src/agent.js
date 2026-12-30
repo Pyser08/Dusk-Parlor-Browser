@@ -452,6 +452,7 @@
 
   // 스크롤(리수의 자동 맨아래 스크롤 등)
   const scrolls = new Map();
+  const rolled = new WeakMap(); // 요소 → 폰이 마지막으로 시킨 스크롤 { q: 번호, x, y: 그 결과 자리 }
   let scrollQueued = false;
   document.addEventListener('scroll', (e) => {
     const t = e.target === document ? document.scrollingElement : e.target;
@@ -465,7 +466,13 @@
       const ops = [];
       flush(); // 새 내용보다 스크롤이 먼저 가면 폰에서 끝까지 못 내려간다
       // mx·my: 끝까지 내렸을 때의 값. 폰이 새 화면이라 높이가 다르면 비율로 맞춘다
-      for (const [i, t] of scrolls) ops.push({ op: 'scroll', i, x: t.scrollLeft, y: t.scrollTop, mx: t.scrollWidth - t.clientWidth, my: t.scrollHeight - t.clientHeight });
+      for (const [i, t] of scrolls) {
+        const x = t.scrollLeft, y = t.scrollTop, r = rolled.get(t);
+        // 폰이 시킨 그대로면 돌려보내지 않는다. 메아리가 되어 그 사이 더 민 화면을 도로 끌어당긴다
+        if (r && Math.abs(r.x - x) < 1.5 && Math.abs(r.y - y) < 1.5) continue;
+        if (r) r.x = r.y = NaN; // 리스가 옮긴 뒤 다시 그 자리로 오는 것은 알려야 한다
+        ops.push({ op: 'scroll', i, q: r?.q, x, y, mx: t.scrollWidth - t.clientWidth, my: t.scrollHeight - t.clientHeight });
+      }
       scrolls.clear();
       emit(ops);
     }, 30);
@@ -639,8 +646,8 @@
       const n = ev.i ? node(ev.i) : document.scrollingElement;
       if (!n) return;
       if (ev.type === 'scroll') {
-        n.scrollLeft = ev.x;
-        n.scrollTop = Number.isFinite(ev.ry) ? ev.ry * (n.scrollHeight - n.clientHeight) : ev.y;
+        n.scrollTo({ left: ev.x, top: Number.isFinite(ev.ry) ? ev.ry * (n.scrollHeight - n.clientHeight) : ev.y, behavior: 'instant' });
+        rolled.set(n, { q: ev.q, x: n.scrollLeft, y: n.scrollTop });
         return;
       }
       if (ev.type === 'input' || ev.type === 'change') {

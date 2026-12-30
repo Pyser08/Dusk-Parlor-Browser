@@ -11,9 +11,16 @@
   let line = new AbortController(); // 연결을 새로 이을 때, 죽은 연결에 걸려 있던 요청을 놓아준다
   let stale = () => {};             // 답이 없거나 거절되면 연결이 살아 있는지 확인한다(맨 아래)
   let flying = 0, lost = false;     // 보내는 중인 입력 수, 서버에 닿았는지 모르는 입력이 있는지
+  let waiting = null;               // 줄 맨 끝에서 아직 떠나지 않은 스크롤. 그 사이 더 밀었으면 새로 줄 세우지 않고 이것만 고친다
+  let pressed = 0;                  // 폰에서 마지막으로 누르거나 친 때(스크롤은 빼고)
   const post = (path, body) => {
+    const roll = path === 'event' && body.type === 'scroll';
+    if (roll && waiting?.i === body.i && waiting.f === body.f) return Object.assign(waiting, body), chain;
+    waiting = roll ? body : null;
+    if (path === 'event' && !roll && body.type !== 'hover') pressed = performance.now();
     flying++;
     chain = chain.then(async () => {
+      if (waiting === body) waiting = null;
       const t = setTimeout(() => stale(), 5000);
       try {
         const r = await fetch('/__parlor/' + path, { method: 'POST', headers: H({ 'content-type': 'application/json' }), body: JSON.stringify(body), signal: line.signal });
@@ -35,6 +42,8 @@
   let composing = false;
   const lastScroll = new WeakMap();
   const touched = new WeakMap(); // 요소 → 폰에서 마지막으로 민 때
+  const rolled = new WeakMap();  // 요소 → 폰이 마지막으로 보낸 스크롤의 번호
+  let rolls = 0;
   // 새 화면(view.js)이 끼어드는 자리. after: 화면이 바뀐 뒤, scaled: 서버와 배치가 다름
   const hooks = { scaled: false, after: null };
 
@@ -582,19 +591,16 @@
       } else if (op.op === 'enter') {
         entered(n, op);
       } else if (op.op === 'scroll') {
-        // 새 화면은 서버와 높이가 달라서 비율로 맞춘다. 방금 손으로 민 곳은 서버의 메아리로 되돌리지 않는다
-        if (hooks.scaled) {
-          if (performance.now() - (touched.get(n) || -1e4) < 1200) return;
-          const my = n.scrollHeight - n.clientHeight;
-          const y = op.my > 0 ? (op.y / op.my) * my : op.y;
-          lastScroll.set(n, { x: op.x, y });
-          n.scrollLeft = op.x;
-          n.scrollTop = y;
-          return;
-        }
-        lastScroll.set(n, { x: op.x, y: op.y });
-        n.scrollLeft = op.x;
-        n.scrollTop = op.y;
+        // 폰이 민 것을 서버가 아직 다 보지 못했을 때 정한 자리면 버린다. 따르면 화면이 손가락과 거꾸로 끌려간다.
+        // 서버가 몇 초 멈췄다 풀려도 번호로 가리므로 옛 자리로 돌아가지 않는다
+        if ((op.q || 0) < (rolled.get(n) || 0)) return;
+        // 다 봤더라도 지금 미는 중이면 폰이 먼저다. 민 뒤에 단추를 눌렀으면(맨 아래로 등) 서버를 따른다
+        const t = touched.get(n);
+        if (t && t > pressed && performance.now() - t < (hooks.scaled ? 1200 : 300)) return;
+        // 새 화면은 서버와 높이가 달라서 비율로 맞춘다
+        const y = hooks.scaled && op.my > 0 ? (op.y / op.my) * (n.scrollHeight - n.clientHeight) : op.y;
+        lastScroll.set(n, { x: op.x, y });
+        n.scrollTo({ left: op.x, top: y, behavior: 'instant' });
       }
     }
 
@@ -623,6 +629,7 @@
       for (const op of ops) try { apply(op); } catch (err) { console.warn('[parlor]', err); }
       for (const n of detached) forget(n);
       Pics.pump(); // 사라진 그림은 그만 받는다
+      if (ops.some((o) => o.op === 'kids' || o.op === 'snap')) refence();
     }
 
     // ── 폰 → 서버 ──
@@ -837,8 +844,9 @@
       };
       document.addEventListener('pointerup', end, true);
       document.addEventListener('pointercancel', end, true);
-      // 드래그 중에는 폰 화면이 스크롤되지 않게
-      document.addEventListener('touchmove', (e) => { if (drag.on) e.preventDefault(); }, { capture: true, passive: false });
+      // 드래그 중에는 폰 화면이 스크롤되지 않게 막는다. 막을 수 있는 듣개가 걸린 자리는 브라우저가 스크롤을 시작하기 전에
+      // 이 코드의 답을 기다리므로(화면이 바쁘면 그만큼 멈칫한다), 채팅에는 걸지 않는다
+      fence();
       document.addEventListener('dragstart', (e) => e.preventDefault(), true);
 
       const timers = new WeakMap();
@@ -853,10 +861,29 @@
           lastScroll.set(t, { x: t.scrollLeft, y: t.scrollTop });
           touched.set(t, performance.now());
           const my = t.scrollHeight - t.clientHeight;
-          post('event', { f: key, type: 'scroll', i, x: t.scrollLeft, y: t.scrollTop, ...(hooks.scaled && my > 0 ? { ry: t.scrollTop / my } : {}) });
+          rolled.set(t, ++rolls);
+          post('event', { f: key, type: 'scroll', i, q: rolls, x: t.scrollLeft, y: t.scrollTop, ...(hooks.scaled && my > 0 ? { ry: t.scrollTop / my } : {}) });
         }, 60));
       }, true);
     }
+
+    // 채팅에서 뿌리까지 올라가는 길을 뺀 모든 가지에 건다. 채팅이 없으면 문서 전체에
+    const hold = (e) => { if (drag.on) e.preventDefault(); };
+    const HOW = { capture: true, passive: false };
+    let held = new Set();
+    function fence() {
+      const chat = document.querySelector('.default-chat-screen'), next = new Set();
+      if (!chat) next.add(document);
+      else {
+        for (let n = chat; n.parentElement; n = n.parentElement) for (const s of n.parentElement.children) if (s !== n) next.add(s);
+        for (const n of chat.querySelectorAll('[draggable=true]')) next.add(n);
+      }
+      for (const n of held) if (!next.has(n)) n.removeEventListener('touchmove', hold, HOW);
+      for (const n of next) if (!held.has(n)) n.addEventListener('touchmove', hold, HOW);
+      held = next;
+    }
+    let fencing = 0;
+    const refence = () => { fencing ||= setTimeout(() => { fencing = 0; fence(); }, 250); };
 
     const doc = { key, document, nodes, idOf, run, wire };
     return doc;

@@ -1351,6 +1351,30 @@ test('잠깐 끊겼다 이으면 놓친 것만 받고, 보내던 입력이 끊�
   await mirror.evaluate(`document.querySelector('#gap').remove()`);
 });
 
+test('폰에서 민 스크롤은 메아리로 돌아오지 않고, 리스가 스스로 옮긴 것만 따름', async () => {
+  await mirror.evaluate(`(() => { const d = document.createElement('div'); d.id = 'roll'; d.style.cssText = 'height:200px;overflow-y:auto;scroll-behavior:smooth'; d.innerHTML = '<div style="height:9000px"></div>'; document.body.prepend(d); window.ROLLS = []; d.addEventListener('scroll', () => ROLLS.push(d.scrollTop)); })()`);
+  await waitFor(`!!document.querySelector('#roll')`);
+  const zz = (ms) => new Promise((r) => setTimeout(r, ms));
+  // 미는 동안 서버의 자리가 폰을 뒤로 끌지 않는다
+  const back = await evalOn(`new Promise((done) => { const d = document.querySelector('#roll'); let at = 0, n = 0, bad = 0; const go = setInterval(() => { if (d.scrollTop < at - 1) bad++; at += 40; d.scrollTo({ top: at, behavior: 'instant' }); if (++n === 50) { clearInterval(go); setTimeout(() => done(bad + (d.scrollTop < at - 1 ? 100 : 0)), 600); } }, 16); })`);
+  assert.equal(back, 0);
+  assert.equal(await mirror.evaluate(`document.querySelector('#roll').scrollTop`), 2000);
+  // 서버가 한참 멈췄다 풀려도 옛 자리로 돌아가지 않고, 밀린 신호는 합쳐져서 몇 번만 간다
+  await mirror.evaluate(`ROLLS.length = 0; setTimeout(() => { const e = performance.now() + 1500; while (performance.now() < e); }, 0); 1`);
+  await evalOn(`new Promise((done) => { const d = document.querySelector('#roll'); let n = 0; const go = setInterval(() => { d.scrollTo({ top: 2000 + ++n * 50, behavior: 'instant' }); if (n === 40) { clearInterval(go); done(1); } }, 20); })`);
+  await zz(1500);
+  assert.equal(await evalOn(`document.querySelector('#roll').scrollTop`), 4000);
+  assert.equal(await mirror.evaluate(`document.querySelector('#roll').scrollTop`), 4000);
+  const sent = await mirror.evaluate(`ROLLS.length`);
+  assert.ok(sent <= 5, '서버에 닿은 스크롤 ' + sent);
+  // 리스가 스스로 옮긴 것은 따른다. 폰이 두었던 자리로 되돌아오는 것도
+  await mirror.evaluate(`document.querySelector('#roll').scrollTo({ top: 100, behavior: 'instant' })`);
+  await waitFor(`document.querySelector('#roll').scrollTop === 100`);
+  await mirror.evaluate(`document.querySelector('#roll').scrollTo({ top: 4000, behavior: 'instant' })`);
+  await waitFor(`document.querySelector('#roll').scrollTop === 4000`);
+  await mirror.evaluate(`document.querySelector('#roll').remove()`);
+});
+
 test('PC에서 저장한 뒤 폰이 들어오면 리스를 새로 열어 최신을 보여 주고, 아니면 쓰던 화면 그대로 둠', async () => {
   const count = (n) => waitFor(`document.querySelector('#b')?.textContent === 'count:${n}'`, 15000);
   const open = async () => { await tab.send('Page.navigate', { url: `http://127.0.0.1:${mirror.port}/__parlor/` }); await waitFor(`/^count:/.test(document.querySelector('#b')?.textContent)`, 15000); };
