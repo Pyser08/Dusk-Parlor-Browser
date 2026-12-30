@@ -66,7 +66,7 @@ async function main() {
   say(`  리스(PC): ${at}/ (다른 포트를 쓰고 있었다면 --port 번호를 붙여 다시 설치해 주세요)`);
   if (!conf.web) say("  도메인이나 터널로 밖에서 쓰고 있었다면 그 주소로 리스에 한 번 들어가 주세요. 앱이 그 주소를 알아 둬요.");
   say(`  폰: Dusk Parlor 앱으로 아래 QR을 비추거나, 브라우저로 ${at}/__parlor/pair 를 열어 코드를 넣어 주세요.`);
-  if (!pm2) return say("  QR은 위의 실행 파일로 켜면 나와요. 나중에 기기를 더 연결할 때는 폰의 '화면 설정 → 다른 기기 연결'에서도 만들 수 있어요.");
+  if (!pm2) return say("  QR은 위의 실행 파일로 켜면 나와요. 나중에 기기를 더 연결할 때는 폰의 설정 오른쪽 위 'UI → 다른 기기 연결'에서도 만들 수 있어요.");
   // 방금 켠 미러가 뜨기를 기다렸다가 QR과 코드를 보여 준다
   const r = spawnSync(process.execPath, [path.join(__dirname, "src", "pair-cli.mjs")], { stdio: "inherit", env: { ...process.env, PARLOR_PROFILE: path.join(__dirname, "data", "profile"), PARLOR_WAIT: "90" } });
   if (r.status) say("아직 켜지는 중이에요. 잠시 뒤 Dusk-Parlor 폴더의 connect 파일을 실행하면 QR이 나와요.");

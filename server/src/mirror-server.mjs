@@ -62,7 +62,7 @@ export async function startMirror(o) {
   // 서버 → 폰 메시지: { f: 프레임 키, ops: [...] }. 최상위 프레임 키는 'top'.
   const dbg = process.env.PARLOR_DEBUG ? (...a) => console.error('[dbg]', ...a) : () => {};
   // 상태(/__parlor/stats): 최근 1분 동안 폰으로 보낸 양과 종류, 최근 입력 처리 시간
-  const stats = { sent: [], wire: [], events: [], stalls: [], crashes: [] };
+  const stats = { sent: [], wire: [], events: [], stalls: [], crashes: [], held: 0 };
   const statSent = (bytes, kind) => {
     const now = Date.now();
     stats.sent.push([now, bytes, kind]);
@@ -222,7 +222,7 @@ export async function startMirror(o) {
     }
     rec.sess = sess;
     rec.contextId = c.id;
-    if (key === 'top') outside = 0; // 방금 새로 연 화면은 최신이다
+    if (key === 'top') { outside = 0; unguard(); } // 방금 새로 연 화면은 최신이다
     // 자식 iframe의 부모가 어느 프레임인지 알아낼 수 있도록 문서에 자기 키를 적어 둔다.
     sess.send('Runtime.evaluate', { expression: `window.__parlorKey = ${JSON.stringify(key)}`, contextId: c.id }).catch(() => {});
     if (key !== 'top') linkOwner(rec);
@@ -236,6 +236,7 @@ export async function startMirror(o) {
     for (const [ck, k] of keyByContext) if (k === key) keyByContext.delete(ck);
   }
 
+  let loose = false, locked = false, guarding = false, due = false, working = 0, asked = null; // 'PC에서 쓴 것 지키기'에서 쓴다
   let outside = 0, touched = 0, leftAt = 0; // PC에서 마지막으로 저장한 때, 폰이 마지막으로 만진 때, 폰이 마지막으로 나간 때
 
   // 대화상자(alert/confirm/prompt). 폰이 답할 때까지 열어 두고, 폰이 없으면 바로 닫는다.
@@ -431,22 +432,59 @@ export async function startMirror(o) {
   // PC에서 저장하면 서버 Chrome의 리스는 옛 내용을 들고 있게 된다. 그대로 쓰면 저장이 거절되거나(RisuBard·PocketRisu)
   // PC에서 쓴 것을 덮을 수 있어서(RisuAI), 폰이 들어올 때 리스를 새로 연다. PC의 저장은 모두 이 서버를 지나가서 알 수 있다.
   async function freshen() {
-    if (!outside || touched > outside) return; // 폰에서도 그 뒤에 만졌으면 리스가 알아서 묻게 둔다
-    if (await evaluate("!!document.querySelector('.loadmove')").catch(() => true)) return; // 답변을 만드는 중
+    if (!outside || (!due && touched > outside)) return; // 폰에서도 그 뒤에 만졌으면 리스가 알아서 묻게 둔다
+    if (!due && (Date.now() < working || await making())) return; // 답변을 만드는 중
     outside = 0;
     await page.send('Page.reload').catch(() => {});
   }
   // 리스를 새로 열면 데이터를 읽느라 10초쯤, 그 뒤 2분쯤은 저장할 때마다 멈칫한다(데이터가 큰 RisuBard). 폰을 켠 순간에 그것을
   // 겪지 않도록, PC 화면이 닫히고 3분이 지나면 미리 새로 열어 둔다. PC 화면이 아직 열려 있으면 하지 않는다: 새로 연 화면이
   // 쓰기 잠금을 가져가 PC에서 쓰던 것이 멈춘다. 열려 있는지는 RisuBard가 늘 이어 두는 연결로 안다(없는 리스는 예전대로).
+  // RisuAI는 PC 화면이 열려 있는지 알 수 없는 대신 잠금도 없으니, PC의 저장이 3분 동안 없으면 새로 연다.
   const DESK = /^\/api\/live-files\/events/;
   const deskWait = o.deskWait ?? 180000;
   let desks = 0, deskLeft = 0; // 열려 있는 PC 화면 수, 마지막 PC 화면이 닫힌 때
   const deskTimer = setInterval(() => {
-    if (!outside || clients.size || desks || !deskLeft || Date.now() - Math.max(deskLeft, outside) < deskWait) return;
+    if (Date.now() < working) making().then((on) => { if (on) working = Date.now() + 60000; });
+    if (!outside || clients.size || desks || !(deskLeft || loose) || Date.now() - Math.max(deskLeft, outside) < deskWait) return;
     enqueue(() => (clients.size || desks ? null : freshen()));
   }, Math.min(30000, deskWait));
   deskTimer.unref();
+
+  // ── PC에서 쓴 것 지키기 ──
+  // 서버 Chrome의 리스는 폰을 닫아도 열려 있어서, 그 사이 플러그인이 스스로 저장하면 옛 내용으로 PC에서 쓴 것을 덮는다.
+  // RisuBard·PocketRisu는 옛 화면의 저장을 스스로 거절하지만 RisuAI에는 그런 장치가 없다. 그런 리스에서는 PC가 저장하면
+  // 서버 화면의 저장을 붙들어 두고(저장된 척 답한다), 폰이 쓰기 전에 반드시 새로 연다. 새로 열면 그 화면이 들고 있던 것은 버려진다.
+  const SAVES = ['write', 'patch', 'remove'].map((x) => ({ urlPattern: `*/api/${x}*` }));
+  const making = () => evaluate("!!document.querySelector('.loadmove')").catch(() => true);
+  const saveGrace = o.saveGrace ?? 10000; // 폰에서 방금 만진 것은 아직 저장 전일 수 있다
+  const sending = new Set(); // PC가 지금 보내고 있는 저장
+  async function guardSaves() {
+    if (guarding) return;
+    guarding = true;
+    // PC를 켜기 전에 폰에서 시킨 답변은 끝까지 저장하게 둔다(끝나고 1분까지)
+    working = Infinity;
+    asked = making().then((on) => { working = on ? Date.now() + 60000 : 0; });
+    // 서버 화면이 답을 못 해도 PC의 저장까지 늦추지는 않는다
+    await Promise.race([page.send('Fetch.enable', { patterns: SAVES }).catch(() => { guarding = false; }), new Promise((ok) => setTimeout(ok, 1000))]);
+  }
+  function unguard() {
+    due = false;
+    if (!guarding) return;
+    guarding = false; working = 0;
+    page.send('Fetch.disable').catch(() => {});
+  }
+  async function onSave({ requestId }) {
+    if (sending.size) await Promise.race([Promise.all(sending), new Promise((ok) => setTimeout(ok, 5000))]);
+    await asked;
+    if (Date.now() < working && await making()) working = Date.now() + 60000;
+    const now = Date.now();
+    const pass = !outside || (!due && (clients.size || touched > outside || now - touched < saveGrace || now < working));
+    if (pass) return page.send('Fetch.continueRequest', { requestId });
+    stats.held++;
+    return page.send('Fetch.fulfillRequest', { requestId, responseCode: 200, responseHeaders: [{ name: 'content-type', value: 'application/json' }], body: Buffer.from('{"success":true}').toString('base64') });
+  }
+  page.on((m) => { if (m.method === 'Fetch.requestPaused') onSave(m.params).catch(() => {}); });
 
   // 폰이 붙으면 최상위 → 각 프레임 순서로 전체 화면을 다시 보낸다.
   async function snapAll() {
@@ -747,10 +785,19 @@ export async function startMirror(o) {
     if (made) return sendImage(req, res, had.headers, null, spot, { sha: had.sha, small: made });
     if (viaPage && blobCache.has(req.url)) return sendBlob(blobCache.get(req.url));
     const mod = target.protocol === 'https:' ? await import('node:https') : http;
+    // 잠금 번호 없이 저장하는 리스(RisuAI)면, 이 저장이 끝난 뒤에 서버 화면이 옛 내용으로 덮지 못하게 미리 막아 둔다
+    const saves = WRITES.test(req.url) && (req.method !== 'GET' || req.url.startsWith('/api/remove'));
+    let sent = null;
+    if (saves && !locked && !req.headers['x-session-id']) {
+      const p = new Promise((ok) => { sent = () => { sending.delete(p); ok(); }; });
+      sending.add(p); res.on('close', sent);
+      await guardSaves();
+    }
     await new Promise((done) => {
       const up = mod.request({ host: target.hostname, port: target.port || (target.protocol === 'https:' ? 443 : 80), method: req.method, path: req.url, headers }, async (r) => {
         // 리스가 로그인을 확인하고 답한 요청이면, 이 사람이 들어온 주소는 진짜 우리 바깥 주소다
-        if (r.statusCode < 300 && WRITES.test(req.url) && (req.method !== 'GET' || req.url.startsWith('/api/remove'))) outside = Date.now();
+        if (r.statusCode < 300 && saves) { outside = Date.now(); if (req.headers['x-session-id']) locked = true; loose = !locked; }
+        sent?.();
         if (r.statusCode === 200 && req.headers['risu-auth'] && /^\/api\/(read|list|write|patch)\b/.test(req.url)) exits.learn(req);
         if (r.statusCode === 200 && DESK.test(req.url)) { desks++; res.on('close', () => { desks--; deskLeft = Date.now(); }); }
         if (r.statusCode === 404 && viaPage) {
@@ -909,7 +956,8 @@ export async function startMirror(o) {
         // 폰이 이 신호로 연결이 살아 있는지 안다(잠들거나 와이파이가 바뀌면 끊긴 줄 모르고 옛 화면에 머문다)
         const ping = setInterval(() => out.write('event: ping\ndata: 1\n\n'), 15000);
         req.on('close', () => { clients.delete(out); clearInterval(ping); if (current === mine) { current = null; leftAt = Date.now(); } });
-        if (!old || Date.now() - leftAt > 60000) enqueue(freshen); // 잠깐 끊긴 것이면 쓰던 글이 날아가지 않게 그대로 둔다
+        if (loose && outside > touched && Date.now() >= working) due = true; // 옛 내용으로 쓰기 시작하면 PC에서 쓴 것을 덮는다
+        if (due || !old || Date.now() - leftAt > 60000) enqueue(freshen); // 잠깐 끊긴 것이면 쓰던 글이 날아가지 않게 그대로 둔다
         if (!kept) enqueue(snapAll);
       } else if (req.method === 'POST' && p.startsWith('/__parlor/') && (!owner || req.headers['x-parlor-sid'] !== owner)) {
         // 끊긴 폰(또는 아직 연결 전)의 입력은 받지 않는다
@@ -1014,6 +1062,7 @@ export async function startMirror(o) {
           '최근 입력(기다림·처리 ms)': stats.events.slice().reverse(),
           '리스가 멈춘 때': stats.stalls.slice().reverse(),
           '리스 화면이 죽어서 다시 연 때': stats.crashes.map((t) => new Date(t).toISOString().slice(0, 19)).reverse(),
+          'PC에서 쓴 것을 지키려고 붙들어 둔 저장': stats.held,
           '서버 리수 JS 메모리': m.JSHeapUsedSize ? Math.round(m.JSHeapUsedSize / 1048576) + 'MB' : '?',
           '서버 리수 DOM 노드 수': m.Nodes ?? '?',
           '연결된 폰': clients.size,

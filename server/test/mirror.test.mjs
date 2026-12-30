@@ -192,6 +192,7 @@ PICS['/cut.png'] = PICS['/huge.png'].subarray(0, PICS['/huge.png'].length * 0.7 
 const BIG_CSS = '.a{color:red}\n'.repeat(2000);
 let fixture, relay, mirror, phone, phoneCdp, tab;
 const desk = { open: 0, closed: 0 };
+const saved = []; // 리스 서버에 닿은 저장
 
 const evalOn = async (expr) => {
   const r = await tab.send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true });
@@ -244,6 +245,12 @@ before(async () => {
       return;
     }
     if (req.url === '/api/read') { res.writeHead(req.headers['risu-auth'] === 'good' ? 200 : 400).end(); return; } // 리스처럼 로그인 표가 맞아야 준다
+    if (req.url === '/api/write') {
+      let b = '';
+      req.on('data', (c) => { b += c; });
+      req.on('end', () => { saved.push(b); res.writeHead(200, { 'content-type': 'application/json' }).end('{"success":true}'); });
+      return;
+    }
     if (req.url === '/api/live-files/events') { // 리스바드의 PC 화면이 열려 있는 동안 이어 두는 연결
       desk.open++;
       res.writeHead(200, { 'content-type': 'text/event-stream' }).write('data: 1\n\n');
@@ -296,7 +303,7 @@ before(async () => {
   });
   await new Promise((r) => fixture.listen(0, '127.0.0.1', r));
   relay = await startRelay({ port: 0, host: '127.0.0.1' });
-  mirror = await startMirror({ target: `http://127.0.0.1:${fixture.address().port}/`, port: 0, host: '127.0.0.1', find: false, deskWait: 600, relay: `ws://127.0.0.1:${relay.port}`, dusk: { url: `http://127.0.0.1:${fixture.address().port}/dusk.js` } });
+  mirror = await startMirror({ target: `http://127.0.0.1:${fixture.address().port}/`, port: 0, host: '127.0.0.1', find: false, deskWait: 600, saveGrace: 200, relay: `ws://127.0.0.1:${relay.port}`, dusk: { url: `http://127.0.0.1:${fixture.address().port}/dusk.js` } });
   phone = await launchChrome();
   phoneCdp = await CDP.connect(phone.wsUrl);
   tab = await openPage(phoneCdp);
@@ -1465,6 +1472,36 @@ test('PC 화면이 닫히면 리스 쪽 연결도 끊고, 폰이 들어오기 �
   pc.abort();
   assert.ok(await until(() => desk.closed === desk.open, 2000), '리스 쪽 연결이 남음');
   assert.ok(await until(async () => await count() === 0, 6000), '미리 새로 열지 않음');
+});
+
+test('폰을 닫아 둔 사이 서버의 리스가 스스로 저장해도 PC에서 쓴 것을 덮지 않음(RisuAI)', async () => {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const pcSave = (body, headers = {}) => fetch(`http://127.0.0.1:${mirror.port}/api/write`, { method: 'POST', body, headers }).then((r) => r.arrayBuffer());
+  const inside = (body) => mirror.evaluate(`fetch('/api/write', { method: 'POST', body: ${JSON.stringify(body)} }).then((r) => r.json()).then((j) => j.success)`);
+  const stat = async () => (await (await fetch(`http://127.0.0.1:${mirror.port}/__parlor/stats`, { headers: { cookie: await loginCookie() } })).json())['PC에서 쓴 것을 지키려고 붙들어 둔 저장'];
+  const leave = async () => { const c = new AbortController(); const st = await fetch(`http://127.0.0.1:${mirror.port}/__parlor/stream?v=2`, { headers: { cookie: await loginCookie() }, signal: c.signal }); await st.body.getReader().read(); c.abort(); await wait(300); };
+  await leave(); await wait(400); saved.length = 0;
+  // PC가 쓰지 않았으면 그대로 저장한다
+  assert.equal(await inside('서버 1'), true); assert.deepEqual(saved, ['서버 1']);
+  // PC가 저장한 뒤에는 서버 화면의 옛 내용이 리스에 닿지 않는다
+  const held = await stat();
+  await pcSave('PC 1'); assert.equal(await inside('옛 내용'), true);
+  assert.deepEqual(saved, ['서버 1', 'PC 1']); assert.equal(await stat(), held + 1);
+  // 폰이 들어오면 새로 열고, 새로 연 화면은 다시 저장한다
+  await mirror.evaluate('window.OLD = 1');
+  await tab.send('Page.navigate', { url: `http://127.0.0.1:${mirror.port}/__parlor/` });
+  for (let i = 0; i < 100 && await mirror.evaluate('window.OLD || document.readyState !== "complete"').catch(() => 1); i++) await wait(50);
+  assert.equal(await mirror.evaluate('window.OLD || 0'), 0, '옛 화면 그대로임'); await wait(200);
+  assert.equal(await inside('서버 2'), true); assert.deepEqual(saved, ['서버 1', 'PC 1', '서버 2']);
+  // 폰에서 시켜 둔 답변을 만드는 중이면, 그사이 PC를 켜도 답변은 저장된다
+  await leave(); await wait(400);
+  await mirror.evaluate(`document.body.insertAdjacentHTML('beforeend', '<i class="loadmove"></i>')`);
+  await pcSave('PC 2'); await mirror.evaluate(`document.querySelector('.loadmove').remove()`);
+  assert.equal(await inside('답변'), true); assert.deepEqual(saved.slice(3), ['PC 2', '답변']);
+  // 스스로 막는 리스(RisuBard·PocketRisu)는 건드리지 않는다
+  await tab.send('Page.navigate', { url: `http://127.0.0.1:${mirror.port}/__parlor/` }); await wait(600); await mirror.evaluate('location.reload()').catch(() => {}); await wait(1200);
+  await leave(); await wait(400); await pcSave('PC 3', { 'x-session-id': 'pc' });
+  assert.equal(await inside('서버 3'), true); assert.deepEqual(saved.slice(5), ['PC 3', '서버 3']);
 });
 
 // ── 먼저 그리기: 한 번 눌러 본 것은 서버 답을 기다리지 않고 기억대로 그린다 ──
