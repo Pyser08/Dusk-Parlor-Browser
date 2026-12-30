@@ -246,6 +246,13 @@ before(async () => {
       else res.writeHead(401).end();
     } else if (req.url === '/dusk.js') {
       res.writeHead(200, { 'content-type': 'text/javascript' }).end('//@name dusk_atelier');
+    } else if (req.url.startsWith('/slow/')) {
+      // 1.2초에 걸쳐 천천히 오는 그림(움직이는 그림이라 줄이지 않고 그대로 보낸다)
+      const b = PICS['/anim.png'], n = Math.ceil(b.length / 6);
+      res.writeHead(200, { 'content-type': 'image/png', 'content-length': b.length });
+      let i = 0;
+      const t = setInterval(() => { res.write(b.subarray(i * n, (i + 1) * n)); if (++i === 6) { clearInterval(t); res.end(); } }, 200);
+      res.on('close', () => clearInterval(t));
     } else if (PICS[req.url]) {
       res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'private, max-age=31536000', etag: '"orig"' }).end(PICS[req.url]);
     } else if (req.url === '/big.css') {
@@ -852,6 +859,11 @@ test('그림은 WebP로 줄여 보내고, 움직이는 그림과 원본을 받�
   const again = await get('/pic.png', { ...img, 'if-none-match': a.h.etag });
   assert.equal(again.status, 304);
   assert.equal(again.body.length, 0);
+  // 보이는 자리의 크기를 알려 주면 거기에 맞춘다. 폭과 높이 중 하나는 꼭 그 크기가 된다
+  const { sizeOf } = await import('../src/images.mjs');
+  const [w, h] = sizeOf((await get('/huge.png?__p=160x96', img)).body);
+  assert.ok(w === 160 && h === 240, `${w}x${h}`);
+  assert.deepEqual(sizeOf((await get('/huge.png?__p=0x96', img)).body), [64, 96]);
   // 원본 그대로: 움직이는 PNG, 새 탭에서 연 그림, WebP를 모르는 브라우저, 로그인 안 한 요청
   assert.ok((await get('/anim.png', img)).body.equals(PICS['/anim.png']));
   assert.ok((await get('/pic.png', { ...img, 'sec-fetch-dest': 'document' })).body.equals(PICS['/pic.png']));
@@ -862,15 +874,61 @@ test('그림은 WebP로 줄여 보내고, 움직이는 그림과 원본을 받�
 test('폰 화면보다 큰 그림은 화면에 맞춰 줄이고, 그림 만드는 탭이 리스 화면을 가리지 않음', async () => {
   await tab.send('Page.reload');
   await waitFor(`!!document.querySelector('#b')`);
-  await mirror.evaluate(`(() => { const i = new Image(); i.id = 'hg'; i.src = '/huge.png'; i.style.width = '100px'; document.body.append(i); })()`);
+  // 크기가 정해지지 않은 자리: 화면을 가득 덮어도 모자라지 않는 크기까지만 줄인다
+  await mirror.evaluate(`(() => { const i = new Image(); i.id = 'hg'; i.src = '/huge.png'; i.style.objectFit = 'none'; document.body.prepend(i); })()`);
   await waitFor(`document.querySelector('#hg')?.naturalWidth > 0`);
-  // 화면을 가득 덮어도 모자라지 않는 크기까지만 줄인다
   const [w, need] = await evalOn(`(() => { const d = Math.min(Math.max(devicePixelRatio, 1), 3), s = Math.min(screen.width, screen.height), l = Math.max(screen.width, screen.height); return [document.querySelector('#hg').naturalWidth, Math.round(1200 * Math.min(1, Math.max(s * d / 1200, l * d / 1800)))]; })()`);
   assert.equal(w, need);
   assert.ok(w < 1200, `줄어야 시험이 됨: ${w}`);
   assert.equal(await mirror.evaluate('document.visibilityState'), 'visible');
   assert.ok(await mirror.evaluate(`new Promise((ok) => { let n = 0; const t = performance.now(); const f = () => { if (++n > 20) ok(performance.now() - t < 2000); else requestAnimationFrame(f); }; f(); })`));
   await mirror.evaluate(`document.querySelector('#hg').remove()`);
+});
+
+test('작은 자리에는 작은 그림을 받고, 펼치면 큰 것으로 바꾸고, 다시 그려도 새로 받지 않음', async () => {
+  await tab.send('Page.reload');
+  await waitFor(`!!document.querySelector('#b')`);
+  const put = (html) => mirror.evaluate(`(() => { let d = document.querySelector('#pc'); if (!d) { d = document.createElement('div'); d.id = 'pc'; document.body.prepend(d); } d.innerHTML = ${JSON.stringify(html)}; })()`);
+  const html = '<img id="p1" src="/huge.png" alt="설명" style="width:40px;height:60px"><div id="p2" style="width:50px;height:50px;background:url(&quot;/pic.png&quot;) center / cover"></div>';
+  await put(html);
+  await waitFor(`document.querySelector('#p1')?.naturalWidth > 0 && /__p=/.test(document.querySelector('#p2')?.style.backgroundImage)`);
+  const d = await evalOn('Math.min(devicePixelRatio, 3)');
+  assert.ok(await evalOn(`document.querySelector('#p1').naturalWidth`) <= 40 * d * 2.5);
+  assert.equal(await evalOn(`document.querySelector('#p1').alt`), '설명');
+  // 화면을 통째로 다시 그려도 인터넷으로 다시 받지 않는다
+  const sent = `performance.getEntriesByType('resource').filter((e) => /huge|pic\\.png/.test(e.name) && e.transferSize > 300).length`;
+  const was = await evalOn(sent);
+  await put(html.replace('id="p1"', 'id="p1" class="again"'));
+  await waitFor(`document.querySelector('#p1.again')?.naturalWidth > 0`);
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(await evalOn(sent), was);
+  // 펼치면 큰 그림
+  await mirror.evaluate(`(() => { const i = document.querySelector('#p1'); i.style.cssText = 'width:300px;height:450px'; })()`);
+  await waitFor(`document.querySelector('#p1').naturalWidth >= ${Math.min(1200, 300) * 0.9}`);
+  // 그림을 다른 것으로 바꾸거나 떼어도 따라간다
+  await mirror.evaluate(`document.querySelector('#p1').src = '/pic.png'; document.querySelector('#p2').style.background = 'red'; 1`);
+  await waitFor(`/pic/.test(document.querySelector('#p1').currentSrc) && !document.querySelector('#p2').style.backgroundImage.includes('url')`);
+  await mirror.evaluate(`document.querySelector('#pc').remove()`);
+});
+
+test('큰 그림을 여럿 받는 동안에도 누르면 바로 답하고 다시 잇지 않음', async () => {
+  await tab.send('Page.reload');
+  await waitFor(`!!document.querySelector('#b')`);
+  await mirror.evaluate(`(() => { const d = document.createElement('div'); d.id = 'sl'; d.style.cssText = 'position:fixed;left:0;top:0;z-index:99;background:#fff'; d.innerHTML = '<button id="slb" style="width:120px;height:50px">0</button>' + Array.from({ length: 9 }, (_, i) => '<img src="/slow/' + i + '.png" style="width:30px;height:40px">').join(''); document.body.append(d); d.firstChild.onclick = (e) => { e.target.textContent = +e.target.textContent + 1; }; })()`);
+  await waitFor(`document.querySelectorAll('#sl img').length === 9`);
+  await evalOn(`window.offs = 0; window.offT = setInterval(() => { const o = document.querySelector('#__parlor-ui')?.shadowRoot?.querySelector('#off'); if (o && !o.hidden) window.offs++; }, 20); 1`);
+  await new Promise((r) => setTimeout(r, 300));
+  for (let i = 1; i <= 4; i++) {
+    await tap('#slb');
+    await waitFor(`document.querySelector('#slb').textContent === '${i}'`, 1000);
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  await waitFor(`[...document.querySelectorAll('#sl img')].every((i) => i.naturalWidth > 0)`, 12000);
+  // 한 번에 받는 수
+  const most = await evalOn(`(() => { const l = performance.getEntriesByType('resource').filter((e) => /slow/.test(e.name) && e.transferSize > 0); return Math.max(...l.map((a) => l.filter((b) => b.startTime <= a.startTime && b.responseEnd > a.startTime + 1).length)); })()`);
+  assert.ok(most <= 3, `한 번에 ${most}장`);
+  assert.equal(await evalOn(`clearInterval(window.offT), window.offs`), 0);
+  await mirror.evaluate(`document.querySelector('#sl').remove()`);
 });
 
 test('서버 화면은 그리지 않되(투명) 폰에는 그 스타일이 가지 않음', async () => {

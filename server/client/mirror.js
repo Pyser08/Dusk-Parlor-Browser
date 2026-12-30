@@ -268,6 +268,116 @@
     img.src = data;
   }
 
+  // ── 그림 받기 ──
+  // 웹 화면은 한 서버에 연결을 6개까지만 연다. 하나는 화면 흐름이 쓰므로, 큰 그림 몇 장이 나머지를 차지하면
+  // 누른 것이 그 뒤에서 기다리고 '다시 잇는 중'까지 뜬다. 그래서 그림은 보이는 것부터 한 번에 3장씩만 받아 길을 비워 둔다.
+  // 보이는 크기도 함께 알려(__p=폭x높이) 서버가 그만큼만 보내게 한다. 한 번 받은 그림은 화면을 다시 그려도 새로 받지 않는다.
+  const Pics = (() => {
+    const CALM = 3, HARD = 4, SLOW = 15000, STEPS = [96, 160, 256, 400, 640, 960, 1440, 2160];
+    const pics = new WeakMap(), backs = new WeakMap(); // 요소 → 걸어 둘 그림(src / 배경)
+    const best = new Map();                            // 주소 → 이미 받은 것 { src, w, h, full }
+    const want = new Set(), live = new Set();          // 보이는데 아직 못 받은 것, 받는 중인 것
+    const URLS = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]*))\s*\)/g;
+    const ours = (u) => { try { const a = new URL(u, location.origin + '/'); return u && a.origin === location.origin && /^http/.test(a.protocol) ? a.pathname + a.search : null; } catch { return null; } };
+    const step = (x) => (x < 8 ? 0 : STEPS.find((s) => s >= x * 0.95) || 1e5);
+    const px = () => Math.min(devicePixelRatio || 1, 3);
+    const box = (el) => { const r = el.getBoundingClientRect(); return [Math.max(el.offsetWidth || 0, r.width), Math.max(el.offsetHeight || 0, r.height)]; };
+    // 이 요소에 필요한 크기. 그림 크기대로 놓이는 것은 줄이면 배치가 달라지므로 정하지 않는다
+    function need(j) {
+      if (j.plain) return null;
+      const c = j.el.ownerDocument.defaultView?.getComputedStyle(j.el);
+      if (!c || /pixelated|crisp/.test(c.imageRendering)) return null;
+      if (j.back ? !/^(cover|contain|100%( 100%| auto)?)$/.test(c.backgroundSize) : /none|scale-down/.test(c.objectFit)) return null;
+      const [w, h] = box(j.el).map((x) => step(x * px()));
+      return (w || h) && w < 1e5 && h < 1e5 ? { w, h } : null;
+    }
+    const poor = (el, b) => { if (b.full) return false; const [w, h] = box(el); return b.w < w * px() * 0.7 && b.h < h * px() * 0.7; };
+    const seen = new IntersectionObserver((es) => {
+      for (const e of es) for (const j of [pics.get(e.target), backs.get(e.target)]) {
+        if (!j || j.done) continue;
+        if (e.isIntersecting) want.add(j); else want.delete(j);
+      }
+      pump();
+    }, { rootMargin: '300px', scrollMargin: '300px' });
+    // 작게 받은 그림을 크게 펼치면 큰 것으로 다시 받는다
+    const grown = new ResizeObserver((es) => {
+      for (const e of es) for (const j of [pics.get(e.target), backs.get(e.target)]) {
+        if (j?.done && e.target.isConnected && j.urls.some((u) => best.has(u) && poor(j.el, best.get(u)))) { j.done = false; j.more = true; want.add(j); }
+      }
+      pump();
+    });
+    function show(j) {
+      if (j.back) j.el.setAttribute('style', j.v.replace(URLS, (m, a, b, c) => { const u = ours(a ?? b ?? c); return !u ? m : best.has(u) ? `url("${best.get(u).src}")` : 'none'; }));
+      else {
+        const src = best.get(j.urls[0])?.src;
+        if (src && j.el.getAttribute('src') !== src) j.el.setAttribute('src', src);
+        if (src && j.alt != null) { j.el.setAttribute('alt', j.alt); j.alt = null; }
+      }
+    }
+    const end = (l) => { live.delete(l); clearTimeout(l.t); l.im.onload = l.im.onerror = null; };
+    const valid = (j) => (j.back ? backs : pics).get(j.el) === j;
+    function start(j) {
+      const u = j.urls.find((x) => !best.has(x) || (j.more && poor(j.el, best.get(x))));
+      if (!u) { j.done = true; j.more = false; want.delete(j); show(j); return; }
+      const n = need(j), src = n ? `${u}${u.includes('?') ? '&' : '?'}__p=${n.w}x${n.h}` : u, was = box(j.el);
+      const l = { j, im: new Image(), slow: false };
+      l.t = setTimeout(() => { l.slow = true; pump(); }, SLOW);
+      const fin = (ok) => {
+        end(l);
+        const w = l.im.naturalWidth, h = l.im.naturalHeight;
+        // 서버가 줄였으면 폭이나 높이가 부탁한 것과 같다. 아니면 원래 그 크기인 그림이다
+        if (best.size > 3000) best.delete(best.keys().next().value);
+        best.set(u, { src, w, h, full: !ok || !n || !(Math.abs(w - n.w) < 2 || Math.abs(h - n.h) < 2) });
+        if (valid(j)) {
+          show(j);
+          // 그림 크기대로 늘어나는 자리였으면 줄이지 않은 것으로 다시 받는다
+          if (n && !j.back && !best.get(u).full && was[0] >= 8 && box(j.el)[0] > was[0] + 2) { j.plain = true; best.delete(u); }
+          if (j.urls.every((x) => best.has(x))) { j.done = true; j.more = false; want.delete(j); grown.observe(j.el); }
+        }
+        pump();
+      };
+      l.im.onload = () => fin(true);
+      l.im.onerror = () => fin(false);
+      live.add(l);
+      l.im.src = src;
+    }
+    function pump() {
+      for (const l of live) if (!l.j.el.isConnected || !valid(l.j)) { end(l); l.im.src = ''; }
+      const at = new Set([...live].map((l) => l.j));
+      for (const j of want) {
+        if (live.size >= HARD || [...live].filter((l) => !l.slow).length >= CALM) break;
+        if (!j.el.isConnected || !valid(j) || j.done) { want.delete(j); continue; }
+        if (!at.has(j)) start(j);
+      }
+    }
+    function hang(el, v, urls, back) {
+      const map = back ? backs : pics, old = map.get(el);
+      if (old && old.urls.join('\n') === urls.join('\n')) { old.v = v; if (back || old.done) show(old); return; }
+      const j = { el, v, urls, back, done: false, plain: false, more: false, alt: null };
+      map.set(el, j);
+      if (urls.every((u) => best.has(u))) { j.done = true; show(j); grown.observe(el); return; }
+      if (back) show(j);
+      // 주소가 없는 그림은 설명 글이 보이므로, 받을 때까지 떼어 둔다
+      else if (!el.hasAttribute('src') && el.hasAttribute('alt')) { j.alt = el.getAttribute('alt'); el.removeAttribute('alt'); }
+      seen.unobserve(el); seen.observe(el);
+    }
+    /** 요소에 속성을 넣기 전에 묻는다. 그림이라 여기서 맡았으면 true */
+    function put(el, k, v) {
+      const n = el.localName;
+      if (n === 'img' && k === 'src') { const u = ours(v); if (u) { hang(el, v, [u], false); return true; } pics.delete(el); return false; }
+      if (n === 'img' && k === 'alt') { const j = pics.get(el); if (j && !j.done && !el.hasAttribute('src')) { j.alt = v; return true; } return false; }
+      if ((n === 'img' || n === 'source') && k === 'srcset') return v.split(/,\s+/).every((x) => ours(x.trim().split(/\s+/)[0])); // src 하나면 된다
+      if (k === 'style') {
+        const urls = v.includes('url(') ? [...v.matchAll(URLS)].map((m) => ours(m[1] ?? m[2] ?? m[3])).filter(Boolean) : [];
+        if (urls.length) { hang(el, v, urls, true); return true; }
+        backs.delete(el);
+      }
+      return false;
+    }
+    const off = (el, k) => { if (k === 'src') pics.delete(el); if (k === 'style') backs.delete(el); };
+    return { put, off, pump, busy: () => live.size };
+  })();
+
   const docs = new Map(); // 프레임 키 → Doc
   const pendingOps = new Map(); // 아직 iframe과 연결 안 된 프레임의 메시지
   const links = new Map(); // 프레임 키 → { parent: 부모 Doc, owner: 부모 문서의 iframe 노드 id }
@@ -282,7 +392,7 @@
     const reg = (id, n) => { nodes.set(id, n); idOf.set(n, id); };
     const setAttrs = (el, attrs) => {
       for (const a of [...el.attributes]) el.removeAttribute(a.name);
-      for (const [k, v] of attrs) try { el.setAttribute(k, v); } catch {}
+      for (const [k, v] of attrs) try { if (!Pics.put(el, k, v)) el.setAttribute(k, v); } catch {}
     };
 
     // iframe은 폰에서 같은 출처 빈 문서로 만들고, 내용은 프레임 메시지로 채운다.
@@ -311,7 +421,7 @@
       else {
         try {
           n = o.ns ? document.createElementNS(o.ns, o.n) : document.createElement(o.n);
-          for (const [k, v] of o.a) if (safeAttr(n, k)) try { n.setAttribute(k, v); } catch {}
+          for (const [k, v] of o.a) if (safeAttr(n, k)) try { if (!Pics.put(n, k, v)) n.setAttribute(k, v); } catch {}
           if (n.localName === 'iframe') prepFrame(n);
           for (const c of o.c) n.appendChild(build(c));
           if ('v' in o) setVal(n, o);
@@ -385,8 +495,8 @@
       if ((op.op === 'text' || op.op === 'more' || op.op === 'attr') && inEditing(n)) { staleEdit = true; return; }
       if (op.op === 'attr') {
         if (n.nodeType !== 1 || !safeAttr(n, op.k)) return;
-        if (op.v == null) n.removeAttribute(op.k);
-        else try { n.setAttribute(op.k, op.v); } catch {}
+        if (op.v == null) { Pics.off(n, op.k); n.removeAttribute(op.k); }
+        else try { if (!Pics.put(n, op.k, op.v)) n.setAttribute(op.k, op.v); } catch {}
       } else if (op.op === 'text') {
         if (n.nodeType === 3 || n.nodeType === 8) n.data = op.v;
       } else if (op.op === 'more') {
@@ -436,6 +546,7 @@
       detached = new Set();
       for (const op of ops) try { apply(op); } catch (err) { console.warn('[parlor]', err); }
       for (const n of detached) forget(n);
+      Pics.pump(); // 사라진 그림은 그만 받는다
     }
 
     // ── 폰 → 서버 ──
@@ -768,7 +879,10 @@
     if (gone || !es || !sid || asking) return;
     asking = true;
     const e = es;
-    const r = await fetch('/__parlor/alive', { method: 'POST', headers: H(), signal: AbortSignal.timeout(2500) }).catch(() => null);
+    const ask = () => fetch('/__parlor/alive', { method: 'POST', headers: H(), signal: AbortSignal.timeout(2500) }).catch(() => null);
+    let r = await ask();
+    // 방금까지 화면이 오고 있었으면 끊긴 것이 아니라 길이 막힌 것일 수 있다. 한 번 더 물어보고 정한다
+    if (!r && e === es && Date.now() - seen < 17000) r = await ask();
     asking = false;
     if (e === es && r?.status !== 204) again(0);
   };

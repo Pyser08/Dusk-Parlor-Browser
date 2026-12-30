@@ -475,10 +475,13 @@ export async function startMirror(o) {
   const wantsSmall = (req) => !!shrinker && req.method === 'GET' && !req.headers.range
     && /image\/webp/.test(String(req.headers.accept || '')) && (req.headers['sec-fetch-dest'] ? req.headers['sec-fetch-dest'] === 'image' : /^image\//.test(req.headers.accept));
   const CAN_SHRINK = /^(image\/(png|apng|jpe?g|webp|bmp|x-ms-bmp)|application\/octet-stream|binary\/octet-stream|)$/i;
+  // 폰은 그림이 보이는 자리의 크기를 주소 끝에 붙여 보낸다(__p=폭x높이). 리스에는 떼고 넘긴다.
+  const SPOT = /[?&]__p=(\d{1,5})x(\d{1,5})$/;
+  const spotOf = (u) => { const m = SPOT.exec(u); return m && (+m[1] || +m[2]) ? { w: +m[1], h: +m[2] } : null; };
   // 그림 하나를 보낸다. 폰이 이미 가진 것이면 304로 끝낸다.
-  async function sendImage(req, res, headers, body) {
+  async function sendImage(req, res, headers, body, spot) {
     const sha = createHash('sha1').update(body).digest('hex');
-    const box = phoneBox;
+    const box = spot ? { w: Math.min(spot.w, phoneBox.w), h: Math.min(spot.h, phoneBox.h) } : phoneBox;
     const small = await shrinker.shrink(body, box, sha).catch(() => null);
     const out = { ...headers, etag: `"p-${sha}${small ? `-${box.w}x${box.h}` : ''}"`, vary: [headers.vary, 'Accept, Sec-Fetch-Dest'].filter(Boolean).join(', ') };
     for (const k of ['content-length', 'last-modified', 'accept-ranges', 'content-md5']) delete out[k];
@@ -586,6 +589,8 @@ export async function startMirror(o) {
   // 미러에 로그인한 기기에만 서버 Chrome의 쿠키(리스바드 HttpOnly 세션 등)를 붙인다. 미러 화면의 그림·CSS가 이 길로 온다.
   const HOP_REQ = new Set(['connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'host', 'proxy-connection']);
   async function proxy(req, res) {
+    const spot = loggedIn(req) ? spotOf(req.url) : null;
+    if (spot) req.url = req.url.replace(SPOT, '');
     const headers = {};
     for (const [k, v] of Object.entries(req.headers)) if (!HOP_REQ.has(k)) headers[k] = v;
     headers.host = target.host;
@@ -607,7 +612,7 @@ export async function startMirror(o) {
     const viaPage = req.method === 'GET' && loggedIn(req);
     const sendBlob = (b) => {
       const h = { 'content-type': b.type, 'cache-control': 'private, max-age=31536000' };
-      return small ? sendImage(req, res, h, b.body) : res.writeHead(200, h).end(b.body);
+      return small ? sendImage(req, res, h, b.body, spot) : res.writeHead(200, h).end(b.body);
     };
     if (viaPage && blobCache.has(req.url)) return sendBlob(blobCache.get(req.url));
     const mod = target.protocol === 'https:' ? await import('node:https') : http;
@@ -627,7 +632,7 @@ export async function startMirror(o) {
           const parts = [];
           let n = 0;
           try { for await (const d of r) { parts.push(d); n += d.length; if (n > 60e6) throw new Error('너무 큼'); } } catch { res.destroy(); done(); return; }
-          await sendImage(req, res, out, Buffer.concat(parts));
+          await sendImage(req, res, out, Buffer.concat(parts), spot);
           done();
           return;
         }
@@ -870,7 +875,7 @@ export async function startMirror(o) {
         const b = await blobLimited(url.searchParams.get('u') || '');
         if (!b) { res.writeHead(404).end(); return; }
         const h = { 'content-type': b.type, 'cache-control': 'private, max-age=31536000, immutable' };
-        if (wantsSmall(req)) await sendImage(req, res, h, b.body);
+        if (wantsSmall(req)) await sendImage(req, res, h, b.body, spotOf(req.url));
         else res.writeHead(200, h).end(b.body);
       } else {
         res.writeHead(404).end();
