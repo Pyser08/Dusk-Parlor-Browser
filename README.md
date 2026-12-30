@@ -45,7 +45,7 @@ RisuAI, PocketRisu, RisuBard를 **내 서버에서 돌리고, 폰에는 화면�
 curl -fsSL https://raw.githubusercontent.com/Pyser08/Dusk-Parlor-Browser/mirror/server/install.sh | bash
 ```
 
-**윈도우**(아직 시험해 보지 못했어요): [받는 곳](https://github.com/Pyser08/Dusk-Parlor-Browser/releases)의 `install.bat`을 리스 폴더에 넣고 더블클릭해요.
+**윈도우**: [받는 곳](https://github.com/Pyser08/Dusk-Parlor-Browser/releases)의 `install.bat`을 리스 폴더에 넣고 더블클릭해요. PocketRisu와 RisuBard로 확인했어요(집에서 쓰는 PC가 아니라 시험용 컴퓨터예요). RisuAI는 윈도우에서 아직 못 해 봤어요.
 
 - **pm2로 리스를 켜고 있었다면** 미러가 `dusk-parlor`라는 이름으로 따로 등록돼요. 설치가 끝나면 QR과 코드가 바로 나와요.
 - **pm2가 없으면** 리스 폴더에 `start_parlor` 파일이 생겨요. 앞으로는 이 파일로 켜면 QR과 코드가 나와요.
