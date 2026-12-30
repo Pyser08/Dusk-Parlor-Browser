@@ -49,8 +49,10 @@ public final class Main extends Activity {
     JSONObject s = byId(box.getString("last", ""));
     if (s != null) open(s); else home();
   }
+  /** 이만큼 뒤에 있었으면 연결이 죽었다고 본다. 안드로이드 15부터는 앱이 뒤로 가면 5초 뒤에 인터넷을 끊는다 */
+  private static final long ASLEEP = Build.VERSION.SDK_INT >= 35 ? 4500 : 60000;
   @Override protected void onStop() { super.onStop(); front = false; left = SystemClock.elapsedRealtime(); if (scan != null) home(); }
-  @Override protected void onStart() { super.onStart(); front = true; if (page.equals("fail") && now != null) open(now); else if (left > 0 && SystemClock.elapsedRealtime() - left > 60000 && tunnel != null) tunnel.wake(); }
+  @Override protected void onStart() { super.onStart(); front = true; if (page.equals("fail") && now != null) open(now); else if (left > 0 && SystemClock.elapsedRealtime() - left > ASLEEP && tunnel != null) tunnel.wake(); }
   @Override protected void onDestroy() {
     getSystemService(ConnectivityManager.class).unregisterNetworkCallback(watch);
     leave(); super.onDestroy();
