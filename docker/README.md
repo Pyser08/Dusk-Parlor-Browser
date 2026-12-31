@@ -25,7 +25,7 @@
 - 주소를 직접 정하려면 같은 폴더의 `.env` 파일에 `PARLOR_WEB=https://내.주소`를 적고 다시 켜요.
 
 ## 바꾸기, 떼어 내기
-- **새 판으로**: 켤 때와 같은 `docker compose up -d --build`예요. 연결해 둔 폰은 그대로예요. Chromium까지 새로 받으려면 먼저 `docker compose build --pull --no-cache parlor`를 해요.
+- **새 판으로**: 새 버전이 나오면 쓰지 않을 때 스스로 바꿔요. `설정 → UI`의 `서버`에서 바로 바꾸거나 끌 수도 있어요. 0.1.0을 쓰고 있다면 켤 때와 같은 `docker compose up -d --build`를 한 번만 해 주세요. 연결해 둔 폰은 그대로예요. Chromium까지 새로 받으려면 먼저 `docker compose build --pull --no-cache parlor`를 해요.
 - **떼어 내기**: `docker-compose.override.yml`을 지우고 아래를 실행하면 리스만 남아요.
   ```sh
   docker compose up -d --remove-orphans

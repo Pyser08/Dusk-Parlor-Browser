@@ -31,6 +31,16 @@
   // blob: 주소는 폰에서 열 수 없으니 서버 경유 주소로 바꾼다.
   const fix = (v) => (v.indexOf('blob:') < 0 ? v
     : v.replace(/blob:[^\s"'()<>]+/g, (u) => '/__parlor/blob?u=' + encodeURIComponent(u)));
+  // 플러그인 창에는 받아 오기(fetch)를 막아 둔 곳이 있어(CSP) 제가 만든 blob도 주소로는 다시 못 읽는다. 만들 때 기억해 두고 바로 꺼낸다.
+  // 그림을 띄우고 곧바로 주소를 버리는 앱도 있어서, 작은 것은 버린 뒤에도 폰이 받아 갈 틈(30초)을 준다
+  const blobs = new Map(); // 주소 → Blob
+  const { createObjectURL, revokeObjectURL } = URL;
+  URL.createObjectURL = function (o) { const u = createObjectURL.call(this, o); if (o instanceof Blob) blobs.set(u, o); return u; };
+  URL.revokeObjectURL = function (u) {
+    const b = blobs.get(String(u));
+    if (b) { if (b.size > 5e6) blobs.delete(String(u)); else setTimeout(() => blobs.delete(String(u)), 30000); }
+    return revokeObjectURL.call(this, u);
+  };
   const isField = (n) => n.tagName === 'INPUT' || n.tagName === 'TEXTAREA' || n.tagName === 'SELECT';
   // ── 그림자 DOM ── 플러그인이 attachShadow로 만든 화면은 문서를 훑어서는 보이지 않고, 변화·입력 신호도 그 안에서만 난다.
   // 그래서 만드는 때를 알아 두고 그림자마다 따로 지켜본다. closed로 만든 것은 밖에서 찾을 수 없어 shades로 기억한다
@@ -100,6 +110,7 @@
     const tag = n.localName;
     // 스크립트는 폰으로 보내지 않는다(실행은 서버에서만).
     if (tag === 'script' || tag === 'noscript' || tag === 'base' ||
+        (tag === 'meta' && n.hasAttribute('http-equiv')) || // 창에 걸린 CSP를 옮기면 폰이 그 창의 그림을 막는다
         (tag === 'link' && SKIP_LINK.test(n.getAttribute('rel') || ''))) {
       skipped.add(n);
       o.t = 8;
@@ -633,7 +644,7 @@
     }, 30);
   }
 
-  function snap() {
+  function snap(soft) {
     mo.takeRecords();
     buf = [];
     sent = new Set();
@@ -642,7 +653,7 @@
     if (!root) return;
     try { markRoles(); } catch {}
     mo.takeRecords();
-    const ops = [{ op: 'snap', root: ser(root), title: document.title }];
+    const ops = [{ op: 'snap', ...(soft === 1 ? { soft: 1 } : {}), root: ser(root), title: document.title }];
     const se = document.scrollingElement;
     if (se && known(se)) ops.push({ op: 'scroll', i: known(se), x: se.scrollLeft, y: se.scrollTop });
     emit(ops);
@@ -696,7 +707,80 @@
     setTimeout(() => { const a = active(); if (!a || !(isField(a) || a.isContentEditable)) return; flush(); if (known(a)) emit([{ op: 'focus', i: known(a) }]); });
   }, true);
 
+  // ── 있던 자리로 돌아가기 ── 아무도 안 쓰는 동안 리스를 닫았다가 다시 열 때 쓴다(mirror-server의 '쉬는 화면 재우기').
+  // 리스에는 봇을 바로 여는 주소가 없어서, 리스가 이미 불러 둔 제 코드 묶음에서 데이터(db)와 고른 봇의 번호(selId)를 찾는다.
+  // 세 리스가 같은 이름을 쓴다. 이미 불러 둔 묶음은 import해도 다시 실행되지 않는다
+  async function inside() {
+    const r = { db: null, at: null, nums: [] };
+    for (const u of new Set([...document.querySelectorAll('script[type=module][src],link[rel=modulepreload]')].map((n) => n.src || n.href))) {
+      const m = await import(u).catch(() => null);
+      for (const k in m) try {
+        const v = m[k];
+        if (!v || typeof v !== 'object') continue;
+        if (Array.isArray(v.db?.characters)) r.db ||= v;
+        else if (typeof v.selId === 'number') r.at ||= v;
+        else if (typeof v.set === 'function' && typeof v.subscribe === 'function') { let x; v.subscribe((y) => { x = y; })(); if (x === -1) r.nums.push(v); }
+      } catch {}
+    }
+    return r;
+  }
+  const zz = (ms) => new Promise((ok) => setTimeout(ok, ms));
+  const talk = () => { const s = document.querySelector('.default-chat-screen'), all = s ? [...s.querySelectorAll('textarea')] : [], t = all.find((n) => n.matches('.text-input-area')); return { s, t, more: all.some((n) => n !== t && n.id !== 'messageInputTranslate') }; };
+
   window.__parlor = {
+    /** 지금 있는 자리. who: 고른 봇, text: 치던 글, plain: 다시 열어도 똑같이 나올 화면인지, edit: 말을 고쳐 쓰는 중인지 */
+    async place() {
+      const { db, at } = await inside(), { s, t, more } = talk(), r = t?.getBoundingClientRect();
+      const seen = !!r && within(t, hitAt(r.left + r.width / 2, r.top + r.height / 2) || document);
+      return { who: (at?.selId >= 0 && db?.db.characters[at.selId]?.chaId) || '', text: t?.value || '', plain: seen && Math.abs(s.scrollTop) < 60, edit: more };
+    },
+    /** 리스가 다 열리기를 기다렸다가 그 자리로 간다. 리스가 무엇을 묻고 있으면(약관 등) 거기서 끝낸다 */
+    async arrive(place, most) {
+      const till = performance.now() + most, loading = () => [...document.querySelectorAll('.animate-spin')].some((n) => n.closest('.w-full.h-full.justify-center'));
+      let r = null, up = 0; // 단추가 보이기 시작한 때
+      for (; performance.now() < till; await zz(60)) {
+        if (!document.body || loading() || !document.querySelector('button,textarea,[role=button]')) { up = 0; continue; }
+        up ||= performance.now();
+        r = await inside();
+        if (r.db) break;
+        if (performance.now() - lastRec > 3000 || performance.now() - up > 10000) return 'asks'; // 여는 도중에 무엇을 묻거나, 알아볼 수 없는 리스다
+      }
+      const calm = async (ms, max) => { const t = performance.now() + max; while (performance.now() < t && performance.now() - lastRec < ms) await zz(20); };
+      const list = r?.db?.db.characters, i = place.who && list ? list.findIndex((c) => c?.chaId === place.who) : -1;
+      if (i >= 0 && r.at && r.at.selId !== i) {
+        // 옆 막대의 봇 단추로 연다(가려져 있어도 된다). 대화 읽기와 넣어 둔 봇(coldstorage) 꺼내기까지 리스가 알아서 한다.
+        // 닫힌 폴더 안의 봇은 단추가 없어서, 폴더를 잠깐 열었다가 도로 닫는다
+        const seek = () => document.querySelector(`[data-char-id="${CSS.escape(place.who)}"]`);
+        const folders = (r.db.db.characterOrder || []).filter((c) => c && typeof c === 'object'), k = seek() ? -1 : folders.findIndex((c) => c.data?.includes(place.who));
+        const folder = () => { const l = document.querySelectorAll('.avatar[role=button]:not([data-char-id])'); return l.length === folders.length ? l[k] : null; };
+        if (k >= 0) { folder()?.click(); for (let q = 0; q < 20 && !seek(); q++) await zz(30); }
+        const b = seek();
+        if (b) {
+          b.click();
+          if (r.at.selId !== i) b.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); // RisuBard는 마우스로는 눌림(pointerdown)에서만 연다
+          for (let q = 0; q < 50 && r.at.selId !== i; q++) await zz(50);
+          if (k >= 0) folder()?.click();
+        }
+        const c = list[i];
+        if (r.at.selId !== i && !c.coldstorage && !c.chats?.[c.chatPage]?._placeholder) for (const n of r.nums) { n.set(i); if (r.at.selId === i) break; n.set(-1); }
+        for (let q = 0; q < 60 && !talk().t; q++) await zz(50);
+        // 대화를 서버에서 읽어 오는 중이면 기다린다
+        for (let q = 0; q < 100 && list[i].chats?.[list[i].chatPage]?._placeholder; q++) await zz(50);
+      }
+      await calm(250, 3000);
+      // 치던 글. RisuBard와 PocketRisu는 스스로 되살린다
+      const { t } = talk();
+      if (place.text && t && !t.value && r?.at?.selId === i && i >= 0) { t.value = place.text; t.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' })); await zz(50); }
+      return i >= 0 && r.at?.selId === i ? 'there' : 'home';
+    },
+    /** 화면이 바뀐 지 몇 ms 지났는지 */
+    still: () => performance.now() - lastRec,
+    /** 이 화면을 곧 닫는다. 브라우저가 탭을 닫을 때처럼 알려서, 저장할 것이 있으면 저장하게 한다 */
+    leave() {
+      for (const [k, v] of [['visibilityState', 'hidden'], ['hidden', true]]) Object.defineProperty(document, k, { configurable: true, get: () => v });
+      document.dispatchEvent(new Event('visibilitychange', { bubbles: true }));
+      window.dispatchEvent(new Event('pagehide'));
+    },
     // 파일 칸을 붙들어 두어 오래 골라도 사라지지 않는다. 끝나면 놓고, 취소였으면 리스가 알게 신호를 보낸다
     pick(el) { picking.add(el); return el.accept || ''; },
     picked(el, cancel) {
@@ -869,12 +953,20 @@
     async blob(u) {
       // blob:이 아닌 주소는 서비스 워커가 만들어 주는 파일일 때만 여기서 받는다
       if (!u.startsWith('blob:') && !navigator.serviceWorker?.controller) return null;
-      const r = await fetch(u);
-      if (!r.ok) return null;
+      const had = blobs.get(u), r = had || await fetch(u).catch(() => null);
+      if (!r || (!had && !r.ok)) {
+        // 이 코드보다 먼저 만들고 이미 버린 그림. 화면에 떠 있으면 거기서 그대로 옮겨 그린다
+        const g = u.startsWith('blob:') && [document, ...shadows()].flatMap((d) => [...d.querySelectorAll('img')]).find((n) => n.src === u && n.naturalWidth);
+        if (!g) return null;
+        const c = document.createElement('canvas');
+        c.width = g.naturalWidth; c.height = g.naturalHeight;
+        c.getContext('2d').drawImage(g, 0, 0);
+        return { t: 'image/png', d: c.toDataURL('image/png').split(',')[1] };
+      }
       const b = new Uint8Array(await r.arrayBuffer());
       let s = '';
       for (let k = 0; k < b.length; k += 0x8000) s += String.fromCharCode.apply(null, b.subarray(k, k + 0x8000));
-      return { t: r.headers.get('content-type') || 'application/octet-stream', d: btoa(s) };
+      return { t: (had ? had.type : r.headers.get('content-type')) || 'application/octet-stream', d: btoa(s) };
     },
   };
 

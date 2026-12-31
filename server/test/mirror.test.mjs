@@ -1540,6 +1540,7 @@ const teach = async () => {
 test('한 번 눌러 본 것은 서버가 답하기 전에 그려지고, 그 안을 바로 눌러도 한 번만 정확히 닿음', async () => {
   await tab.send('Page.navigate', { url: `http://127.0.0.1:${mirror.port}/__parlor/` }); // 앞 시험에서 폰이 나가 있었다
   await waitFor(`!!window.Parlor && !!document.querySelector('#b')`, 15000);
+  await nap(300); for (let i = 0; i < 100 && mirror.opening; i++) await nap(100); // PC에서 쓴 뒤라 리스를 새로 연다. 그동안에는 마지막 화면이 보인다
   await teach();
   await stall(1200);
   await tap('#gm');

@@ -127,6 +127,9 @@ export async function startMirror(o) {
   const SCREEN = /^(snap|kids|attr|text|more|val|scroll|canvas|frame|shade|modal|pop)$/;
   const LOG_MAX = 1e6;
   let seq = 0, logSize = 0, log = []; // { n, f, ops, all: 화면 전체인지 }
+  let whole = false; // 기록을 줄이지 않는다(재우기 전에 화면 전체를 남겨 둘 때)
+  let hush = false; // 리스를 새로 여는 동안의 화면은 보내지 않는다. 다 열린 뒤의 화면(soft)부터 다시 보낸다
+  const ANYTIME = /^(doze|dialog|file|download|open|notify|clip|clipread|speak|speak-cancel)$/;
   const lineOf = (res, e, kind) => {
     const body = (res.light && (e.light ??= lighten(e.ops))) || `"ops":${e.ops}`;
     statSent(body.length, kind);
@@ -134,7 +137,11 @@ export async function startMirror(o) {
   };
   const broadcast = (f, opsJson) => {
     dbg('보냄', f, opsJson.slice(0, 80));
-    const kind = opsJson.slice(0, 40).match(/"op":"(\w+)"/)?.[1] || '?';
+    const kind = opsJson.slice(0, 40).match(/"op":"([\w-]+)"/)?.[1] || '?';
+    if (hush) {
+      if (kind === 'snap' && f === 'top' && opsJson.startsWith('[{"op":"snap","soft":1')) hush = false;
+      else if (!ANYTIME.test(kind)) return;
+    }
     const e = { n: 0, f, ops: opsJson };
     if (SCREEN.test(kind)) {
       e.n = ++seq;
@@ -142,7 +149,7 @@ export async function startMirror(o) {
       if (e.all) { log = []; logSize = 0; } // 전체가 새로 가면 그 앞은 필요 없다
       log.push(e);
       logSize += opsJson.length;
-      while (logSize > LOG_MAX) logSize -= log.shift().ops.length;
+      while (logSize > LOG_MAX && !whole) logSize -= log.shift().ops.length;
     }
     for (const res of clients) res.write(lineOf(res, e, kind));
   };
@@ -238,7 +245,14 @@ export async function startMirror(o) {
   }
 
   let loose = false, locked = false, guarding = false, due = false, working = 0, asked = null; // 'PC에서 쓴 것 지키기'에서 쓴다
-  let outside = 0, touched = 0, leftAt = 0; // PC에서 마지막으로 저장한 때, 폰이 마지막으로 만진 때, 폰이 마지막으로 나간 때
+  let outside = 0, touched = 0, leftAt = Date.now(); // PC에서 마지막으로 저장한 때, 폰이 마지막으로 만진 때, 폰이 마지막으로 나간 때
+  // '쉬는 화면 재우기'에서 쓴다
+  let nap = null;     // 재웠으면 { place, at }
+  let opening = null; // 리스를 새로 여는 중이면 그 약속
+  let going = null;   // 재우는 중이면 그 약속
+  let openedAt = Date.now(), busyAt = 0, buried = null, stopped = false;
+  let pcCalls = 0, pcAt = 0; // PC에서 이 서버를 거쳐 가는 중인 요청 수, 마지막으로 저장하거나 답변을 받은 때
+  const calls = new Map(); // 폰이 없는 동안 리스가 보낸 요청. 번호 → { t, save }
 
   // 대화상자(alert/confirm/prompt). 폰이 답할 때까지 열어 두고, 폰이 없으면 바로 닫는다.
   let dialog = null; // { sess, type }
@@ -397,7 +411,7 @@ export async function startMirror(o) {
   await cdp.send('Target.setDiscoverTargets', { discover: true });
 
   // ── 드래그(네이티브 드래그 앤 드롭은 가로채서 드래그 이벤트로 이어 간다) ──
-  const drag = { data: null, x: 0, y: 0 };
+  const drag = { data: null, from: null, touch: false }; // from: 움직인 만큼으로 자리를 정하는 끌기의 처음 자리, touch: 손가락으로 끄는 중
 
   await setupSession(page, null);
   // 다른 탭이 앞에 와도(Chrome이 스스로 여는 업데이트 안내, 새 창 링크) 리스 탭은 늘 보이는 것으로 둔다.
@@ -419,13 +433,15 @@ export async function startMirror(o) {
       return;
     }
     const now = Date.now();
-    stats.crashes = [...stats.crashes, now].slice(-10);
-    const again = stats.crashes.filter((t) => now - t < 600000).length > 2;
-    console.error(`[parlor] 리스 화면이 죽어서 ${again ? '1분 뒤 ' : ''}다시 열어요 (${m.params.status || '까닭 모름'})`);
     cdp.drop(page.id, '리스 화면이 죽음');
     for (const rec of [...frames.values()]) if (rec.key !== 'top') { cdp.drop(rec.sess.id, '리스 화면이 죽음'); dropFrame(rec.frameId); }
     for (const ck of keyByContext.keys()) if (ck.startsWith(page.id + ':')) keyByContext.delete(ck);
     dialog = null;
+    calls.clear();
+    if (nap && !opening) { buried?.(); return; } // 우리가 재웠다
+    stats.crashes = [...stats.crashes, now].slice(-10);
+    const again = stats.crashes.filter((t) => now - t < 600000).length > 2;
+    console.error(`[parlor] 리스 화면이 죽어서 ${again ? '1분 뒤 ' : ''}다시 열어요 (${m.params.status || '까닭 모름'})`);
     broadcast('top', '[{"op":"revive"}]');
     setTimeout(() => page.send('Page.navigate', { url: target.href }).catch((e) => console.error('[parlor] 다시 열지 못함', e.message)), again ? 60000 : 300);
   });
@@ -433,10 +449,10 @@ export async function startMirror(o) {
   // PC에서 저장하면 서버 Chrome의 리스는 옛 내용을 들고 있게 된다. 그대로 쓰면 저장이 거절되거나(RisuBard·PocketRisu)
   // PC에서 쓴 것을 덮을 수 있어서(RisuAI), 폰이 들어올 때 리스를 새로 연다. PC의 저장은 모두 이 서버를 지나가서 알 수 있다.
   async function freshen() {
-    if (!outside || (!due && touched > outside)) return; // 폰에서도 그 뒤에 만졌으면 리스가 알아서 묻게 둔다
+    if (nap || !outside || (!due && touched > outside)) return; // 폰에서도 그 뒤에 만졌으면 리스가 알아서 묻게 둔다
     if (!due && (Date.now() < working || await making())) return; // 답변을 만드는 중
-    outside = 0;
-    await page.send('Page.reload').catch(() => {});
+    const place = await evaluate('__parlor.place()').catch(() => ({}));
+    await openRisu(place);
   }
   // 리스를 새로 열면 데이터를 읽느라 10초쯤, 그 뒤 2분쯤은 저장할 때마다 멈칫한다(데이터가 큰 RisuBard). 폰을 켠 순간에 그것을
   // 겪지 않도록, PC 화면이 닫히고 3분이 지나면 미리 새로 열어 둔다. PC 화면이 아직 열려 있으면 하지 않는다: 새로 연 화면이
@@ -446,6 +462,7 @@ export async function startMirror(o) {
   const deskWait = o.deskWait ?? 180000;
   let desks = 0, deskLeft = 0; // 열려 있는 PC 화면 수, 마지막 PC 화면이 닫힌 때
   const deskTimer = setInterval(() => {
+    if (nap || opening || going) return;
     if (Date.now() < working) making().then((on) => { if (on) working = Date.now() + 60000; });
     if (!outside || clients.size || desks || !(deskLeft || loose) || Date.now() - Math.max(deskLeft, outside) < deskWait) return;
     enqueue(() => (clients.size || desks ? null : freshen()));
@@ -457,11 +474,11 @@ export async function startMirror(o) {
   // RisuBard·PocketRisu는 옛 화면의 저장을 스스로 거절하지만 RisuAI에는 그런 장치가 없다. 그런 리스에서는 PC가 저장하면
   // 서버 화면의 저장을 붙들어 두고(저장된 척 답한다), 폰이 쓰기 전에 반드시 새로 연다. 새로 열면 그 화면이 들고 있던 것은 버려진다.
   const SAVES = ['write', 'patch', 'remove'].map((x) => ({ urlPattern: `*/api/${x}*` }));
-  const making = () => evaluate("!!document.querySelector('.loadmove')").catch(() => true);
+  const making = async () => (nap ? false : evaluate("!!document.querySelector('.loadmove')").catch(() => true));
   const saveGrace = o.saveGrace ?? 10000; // 폰에서 방금 만진 것은 아직 저장 전일 수 있다
   const sending = new Set(); // PC가 지금 보내고 있는 저장
   async function guardSaves() {
-    if (guarding) return;
+    if (guarding || nap) return; // 닫아 둔 화면은 저장할 것이 없다
     guarding = true;
     // PC를 켜기 전에 폰에서 시킨 답변은 끝까지 저장하게 둔다(끝나고 1분까지)
     working = Infinity;
@@ -487,9 +504,120 @@ export async function startMirror(o) {
   }
   page.on((m) => { if (m.method === 'Fetch.requestPaused') onSave(m.params).catch(() => {}); });
 
+  // ── 쉬는 화면 재우기 ──
+  // 리스 화면은 폰을 닫아도 서버 Chrome에 열려 있어서 메모리를 계속 쓴다(데이터가 큰 리스는 2GB). 아무도 안 쓴 지 10분이 지나면
+  // 화면을 닫아 돌려주고, 폰이 다시 오면 닫기 전의 마지막 화면을 바로 보여 준 뒤 리스를 열어 있던 봇으로 돌아가 이어 붙인다.
+  // 빈 주소로 옮기는 것으로는 안 된다: Chrome이 '뒤로 가기'용으로 옛 화면을 들고 있다. 화면 프로세스를 없애야 돌아온다.
+  // 답변을 만드는 중이거나 플러그인이 일하는 중(기억 정리 등)이면 재우지 않는다
+  const REST = o.sleep ?? 600000; // 0이면 재우지 않는다
+  const CALM = Math.min(120000, (REST || 600000) / 5); // 긴 요청이 끝나고 이만큼 더 기다린다(플러그인은 요청을 이어서 보낸다)
+  // 폰이 없는 동안 리스가 보내는 요청을 본다. 늘 이어 두는 연결과 그림은 빼고, 진행 중인 것과 오래 걸린 것이 있으면 일하는 중이다
+  page.on((m) => {
+    if (!m.method.startsWith('Network.')) return;
+    const { requestId: id, request: q, type } = m.params;
+    if (m.method === 'Network.requestWillBeSent') { if ((type === 'Fetch' || type === 'XHR' || q.method !== 'GET') && !DESK.test(new URL(q.url).pathname)) calls.set(id, { t: Date.now(), save: q.method !== 'GET' }); }
+    else if (m.method === 'Network.loadingFinished' || m.method === 'Network.loadingFailed') {
+      const c = calls.get(id);
+      calls.delete(id);
+      if (!c || Date.now() - c.t > 3000) busyAt = Date.now(); // 모르는 요청은 보기 전에 시작한 것이다
+    }
+  });
+  const watchCalls = (on) => { calls.clear(); busyAt = 0; page.send(on ? 'Network.enable' : 'Network.disable', on ? { maxTotalBufferSize: 0, maxResourceBufferSize: 0, maxPostDataSize: 0 } : {}).catch(() => {}); };
+  const toiling = () => Date.now() - busyAt < CALM || [...calls.values()].some((c) => Date.now() - c.t < 1800000);
+
+  /** 리스를 새로 열고 있던 자리로 돌아간다. 그동안 폰에는 마지막 화면이 그대로 있고, 누른 것은 다 열릴 때까지 기다린다 */
+  function openRisu(place, loading) {
+    return (opening ||= (async () => {
+      const t0 = Date.now();
+      hush = true;
+      if (clients.size) broadcast('top', '[{"op":"doze"}]');
+      if (!loading) await (nap ? page.send('Page.navigate', { url: target.href }) : page.send('Page.reload')).catch(() => {});
+      let how = '';
+      // 여는 도중에 리스가 스스로 새로 고치면(서비스 워커를 처음 넣을 때 등) 물어본 것이 끊기므로 다시 묻는다
+      while (!how && Date.now() - t0 < 90000 && !stopped) how = await evaluate(`window.__parlor ? __parlor.arrive(${JSON.stringify(place || {})}, ${90000 - (Date.now() - t0)}) : ''`).catch(() => '') || (await new Promise((r) => setTimeout(r, 50)), '');
+      dbg('리스 엶', how, Date.now() - t0, 'ms');
+      stats.opened = [Date.now() - t0, how];
+      nap = null;
+      openedAt = Date.now(); // 여는 사이에 PC가 또 저장했으면 outside가 남아 있어 한 번 더 연다
+      await snapAll(1);
+      hush = false; // 화면을 못 받았어도 여기서는 풀린다
+    })().finally(() => { opening = null; }));
+  }
+  /** 재웠으면 깨운다. 다 깰 때까지 기다릴 수 있다 */
+  const rouse = async () => {
+    if (going) await going;
+    if (nap) { leftAt = Date.now(); await openRisu(nap.place); } else if (opening) await opening;
+  };
+  // 화면을 닫기 전에, 저장할 것이 있으면 저장하게 하고(RisuAI는 0.5초마다 본다) 보내던 것이 끝나기를 기다린다
+  async function settle() {
+    for (const rec of [...frames.values()]) evalIn(rec, 'window.__parlor?.leave()').catch(() => {});
+    for (let q = 0; q < 100; q++) { await new Promise((r) => setTimeout(r, 100)); if (q > 15 && ![...calls.values()].some((c) => c.save)) break; }
+  }
+  async function doze() {
+    if (nap || clients.size || REST <= 0) return;
+    const place = await evaluate('__parlor.place()').catch(() => null);
+    if (!place || place.edit || clients.size) return;
+    // 설정이나 플러그인 창을 열어 두었거나 옛 말까지 올려 보던 채면, 다시 열었을 때와 화면이 다르다. 폰이 먼저 볼 마지막 화면이
+    // 깬 뒤와 같도록 한 번 새로 열어 둔다. PC에서 쓰는 중이면 쓰기 잠금을 빼앗으므로 하지 않는다(그때는 깰 때 여는 화면이 보인다)
+    // 연 뒤로 만진 적이 없으면 그대로다
+    let same = place.plain || touched < openedAt;
+    whole = true;
+    if (!same && !desks) {
+      await openRisu(place);
+      same = true;
+      // 플러그인이 켜지면서 잠깐 띄웠다 접는 창까지 담기지 않게, 화면이 잠잠해지기를 기다린다
+      for (let q = 0; q < 60 && !clients.size && (await evaluate('__parlor.still()').catch(() => 0)) < 3000; q++) await new Promise((r) => setTimeout(r, 300));
+    }
+    if (same && !log[0]?.all && !clients.size) await snapAll(1);
+    whole = false;
+    if (clients.size) return;
+    if (!same) { log = []; logSize = 0; }
+    nap = { place, at: Date.now() };
+    hush = true;
+    await settle();
+    await new Promise((ok) => { buried = ok; setTimeout(ok, 5000); page.send('Page.crash').catch(() => {}); });
+    dbg('재움', JSON.stringify({ ...place, text: place.text?.length }));
+  }
+  const napTimer = setInterval(async () => {
+    if (opening || going || clients.size || swapping) return;
+    if (!nap) {
+      if (dialog || choosers.size || Date.now() - leftAt < (REST || 600000) || toiling()) return;
+      if (await making()) { busyAt = Date.now(); return; }
+    }
+    // PC에서 이 서버를 거쳐 리스를 쓰고 있으면 끊기지 않게 미룬다
+    if (found && state.update !== false && !pcCalls && Date.now() - pcAt > (REST || 600000)) return swap().catch((e) => console.error('[parlor]', e.message));
+    if (!nap && REST > 0) enqueue(() => (going = doze().finally(() => { going = null; })));
+  }, Math.min(30000, Math.max(100, (REST || 600000) / 4)));
+  napTimer.unref();
+  watchCalls(true);
+
+  // ── 새 판으로 바꾸기 ── (versions.mjs)
+  // 한 시간마다 새 릴리스가 있는지 보고, 아무도 안 쓸 때 바꾼다. 폰의 UI 창에서 바로 바꾸거나 저절로 바꾸는 것을 끌 수 있다
+  let found = null, lookedAt = 0, swapping = false;
+  async function look() {
+    if (!o.update || Date.now() - lookedAt < 20000) return;
+    lookedAt = Date.now();
+    found = await o.update.find();
+  }
+  const lookTimer = o.update && setInterval(() => { if (Date.now() - lookedAt > 3600000) look().catch(() => {}); }, 60000 + Math.random() * 60000);
+  if (lookTimer) lookTimer.unref();
+  /** 받아 둔 뒤에 끈다. 있던 봇과 치던 글은 새 판이 이어받는다 */
+  async function swap() {
+    if (swapping || !found) return;
+    swapping = true;
+    try { await o.update.get(found); } catch (e) { swapping = false; found = null; throw e; }
+    console.log(`[parlor] 새 판으로 바꿔요(${found.v})`);
+    if (opening) await opening;
+    const place = nap ? nap.place : await evaluate('__parlor.place()').catch(() => null);
+    if (!nap) { watchCalls(true); await settle(); }
+    state.place = place; saveState();
+    setTimeout(o.update.swap, 300); // 바꾸라고 누른 폰에 답할 틈
+  }
+  if (state.place) { const p = state.place; delete state.place; saveState(); if (p.who) enqueue(() => openRisu(p, true)); }
+
   // 폰이 붙으면 최상위 → 각 프레임 순서로 전체 화면을 다시 보낸다.
-  async function snapAll() {
-    await evaluate('window.__parlor && __parlor.snap()').catch(() => {});
+  async function snapAll(soft = '') {
+    await evaluate(`window.__parlor && __parlor.snap(${soft})`).catch(() => {});
     for (const rec of [...frames.values()]) {
       if (rec.key === 'top') continue;
       if (rec.owner) broadcast(rec.parentKey || 'top', JSON.stringify([{ op: 'frame', owner: rec.owner, key: rec.key }]));
@@ -514,7 +642,7 @@ export async function startMirror(o) {
 
   // 폰에서 온 입력은 받은 순서대로 하나씩 처리한다.
   let queue = Promise.resolve();
-  const enqueue = (fn) => (queue = queue.then(fn).catch((e) => console.error('[parlor]', e.message)));
+  const enqueue = (fn) => (queue = queue.then(() => (nap || opening ? rouse() : null)).then(() => fn()).catch((e) => console.error('[parlor]', e.message)));
 
   async function handleEvent(ev) {
     const i = Number(ev.i) | 0;
@@ -584,10 +712,20 @@ export async function startMirror(o) {
       await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: p.x, y: p.y, button: 'right', buttons: 2, clickCount: 1 });
       await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: p.x, y: p.y, button: 'right', buttons: 0, clickCount: 1 });
     } else if (ev.type === 'drag') {
-      // 폰과 서버의 배치가 다를 수 있으니, 손가락 밑의 요소(i)와 그 안의 자리로 서버 좌표를 찾는다
-      const at = i && await evaluate(`__parlor.spot(${i}, ${+ev.fx || 0}, ${+ev.fy || 0})`, key);
-      const p = await toTop(key, at || { x: +ev.x || 0, y: +ev.y || 0 });
+      // 폰과 서버의 배치가 다를 수 있으니, 손가락 밑의 요소(i)와 그 안의 자리로 서버 좌표를 찾는다.
+      // 앱이 손짓을 직접 다루는 곳(free)은 처음 자리만 그렇게 찾고, 그 뒤로는 거기서 움직인 만큼(dx, dy)으로 정한다
+      if (ev.phase === 'start') { if (drag.touch) await page.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] }).catch(() => {}); drag.from = null; drag.touch = false; }
+      const moved = drag.from && ev.phase !== 'start';
+      const at = !moved && i && await evaluate(`__parlor.spot(${i}, ${+ev.fx || 0}, ${+ev.fy || 0})`, key);
+      const p = moved ? { x: drag.from.x + (+ev.dx || 0), y: drag.from.y + (+ev.dy || 0) } : await toTop(key, at || { x: +ev.x || 0, y: +ev.y || 0 });
       if (!p) return;
+      if (ev.free && ev.phase === 'start') { drag.from = p; drag.touch = !!ev.touch; }
+      if (drag.touch) {
+        const sent = page.send('Input.dispatchTouchEvent', { type: { start: 'touchStart', move: 'touchMove', end: 'touchEnd' }[ev.phase], touchPoints: ev.phase === 'end' ? [] : [{ x: p.x, y: p.y }] });
+        if (ev.phase === 'end') drag.touch = false;
+        await Promise.race([sent, new Promise((r) => setTimeout(r, 300))]); // 확인 창이 뜨면 답이 늦게 온다
+        return;
+      }
       const send = (type, extra = {}) => page.send('Input.dispatchMouseEvent', { type, x: p.x, y: p.y, button: 'left', ...extra });
       const dragEvent = (type) => page.send('Input.dispatchDragEvent', { type, x: p.x, y: p.y, data: drag.data });
       if (ev.phase === 'start') {
@@ -665,6 +803,7 @@ export async function startMirror(o) {
   }
   async function getBlob(u) {
     if (blobCache.has(u)) return blobCache.get(u);
+    if (nap || opening) await rouse();
     // blob: 주소는 만든 프레임에서만 읽힌다(샌드박스 프레임은 origin이 null). 최상위부터 차례로 시도.
     let b = null;
     for (const rec of [...frames.values()]) {
@@ -799,6 +938,11 @@ export async function startMirror(o) {
     const mod = target.protocol === 'https:' ? await import('node:https') : http;
     // 잠금 번호 없이 저장하는 리스(RisuAI)면, 이 저장이 끝난 뒤에 서버 화면이 옛 내용으로 덮지 못하게 미리 막아 둔다
     const saves = WRITES.test(req.url) && (req.method !== 'GET' || req.url.startsWith('/api/remove'));
+    if (!DESK.test(req.url)) {
+      const t = Date.now();
+      pcCalls++;
+      res.on('close', () => { pcCalls--; if (saves || Date.now() - t > 3000) pcAt = Date.now(); });
+    }
     let sent = null;
     if (saves && !locked && !req.headers['x-session-id']) {
       const p = new Promise((ok) => { sent = () => { sending.delete(p); ok(); }; });
@@ -920,7 +1064,21 @@ export async function startMirror(o) {
         else res.writeHead(401, { 'content-type': 'text/plain; charset=utf-8' }).end('로그인이 필요해요');
         return;
       }
+      // 앱이 처음 닿은 때부터 깨우기 시작한다. 화면을 이을 때쯤이면 많이 열려 있다
+      if (nap && /^\/__parlor(\/(where|stream|alive|event|viewport)?)?$/.test(p)) rouse().catch(() => {});
       if (p === '/__parlor/where') { json({ ...serverInfo(), ...routes() }); return; } // 앱이 다음에 쓸 주소를 새로 적어 둔다
+      if (p === '/__parlor/update') {
+        if (req.method === 'POST') {
+          const d = await readJson(req);
+          if (typeof d.auto === 'boolean') { state.update = d.auto; saveState(); }
+          else if (o.update && found) {
+            if (await making()) { json({ wait: true }); return; } // 답변을 만드는 중
+            await swap();
+          }
+        } else await look().catch(() => {});
+        json({ now: o.version || '', next: found?.v || '', can: !!o.update, auto: state.update !== false });
+        return;
+      }
       if (p === '/__parlor/devices') { json({ list: devices.list(sessionOf(req)) }); return; }
       if (p === '/__parlor/devices/cut' && req.method === 'POST') {
         const key = devices.cut(String((await readJson(req)).id));
@@ -961,14 +1119,19 @@ export async function startMirror(o) {
           out.write(`data: ${JSON.stringify({ f: 'top', ops: [{ op: 'snap', title: '', root: el(1, 'html', [], [el(2, 'head', [], [el(3, 'meta', [['http-equiv', 'refresh'], ['content', '0']], [])]), el(4, 'body', [], [])]) }] })}\n\n`);
         }
         if (o.dusk && !state.duskHintDone) out.write(`data: ${JSON.stringify({ f: 'top', ops: [{ op: 'duskhint' }] })}\n\n`);
-        const kept = same && resume(out, Number(url.searchParams.get('at')));
+        let kept = same && resume(out, Number(url.searchParams.get('at')));
+        if (nap || hush) {
+          if (!kept && log[0]?.all) { for (const e of log) out.write(lineOf(out, e, 'resume')); kept = true; } // 닫기 전의 마지막 화면
+          if (kept) out.write('data: {"f":"top","ops":[{"op":"doze"}]}\n\n'); else { hush = false; kept = true; evaluate('window.__parlor && __parlor.snap()').catch(() => {}); } // 보여 줄 것이 없으면 여는 모습이라도 보여 준다
+        }
+        watchCalls(false);
         clients.add(out);
         // 새로 연 화면에는 전에 띄운 '파일을 골라 주세요'가 없으니, 기다리던 것은 취소로 끝낸다
         if (!old) for (const [id, c] of choosers) { choosers.delete(id); c.done(true); }
         // 폰이 이 신호로 연결이 살아 있는지 안다(잠들거나 와이파이가 바뀌면 끊긴 줄 모르고 옛 화면에 머문다)
         const ping = setInterval(() => out.write('event: ping\ndata: 1\n\n'), 15000);
-        req.on('close', () => { clients.delete(out); clearInterval(ping); if (current === mine) { current = null; leftAt = Date.now(); } });
-        if (loose && outside > touched && Date.now() >= working) due = true; // 옛 내용으로 쓰기 시작하면 PC에서 쓴 것을 덮는다
+        req.on('close', () => { clients.delete(out); clearInterval(ping); if (current === mine) { current = null; leftAt = Date.now(); watchCalls(true); } });
+        if (!nap && loose && outside > touched && Date.now() >= working) due = true; // 옛 내용으로 쓰기 시작하면 PC에서 쓴 것을 덮는다
         if (due || !old || Date.now() - leftAt > 60000) enqueue(freshen); // 잠깐 끊긴 것이면 쓰던 글이 날아가지 않게 그대로 둔다
         if (!kept) enqueue(snapAll);
       } else if (req.method === 'POST' && p.startsWith('/__parlor/') && (!owner || req.headers['x-parlor-sid'] !== owner)) {
@@ -1065,7 +1228,7 @@ export async function startMirror(o) {
         const byKind = {};
         let total = 0;
         for (const [, b, k] of stats.sent) { total += b; byKind[k] = (byKind[k] || 0) + b; }
-        const m = await page.send('Performance.getMetrics').then((r) => Object.fromEntries(r.metrics.map((x) => [x.name, x.value])), () => ({}));
+        const m = nap ? {} : await page.send('Performance.getMetrics').then((r) => Object.fromEntries(r.metrics.map((x) => [x.name, x.value])), () => ({}));
         const kb = (n) => Math.round(n / 1024) + 'KB';
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }).end(JSON.stringify({
           '최근 1분 폰으로 보낸 양': kb(stats.wire.reduce((n, [, b]) => n + b, 0)),
@@ -1079,6 +1242,8 @@ export async function startMirror(o) {
           '서버 리수 JS 메모리': m.JSHeapUsedSize ? Math.round(m.JSHeapUsedSize / 1048576) + 'MB' : '?',
           '서버 리수 DOM 노드 수': m.Nodes ?? '?',
           '연결된 폰': clients.size,
+          '리스 화면': nap ? `쉬는 중(${new Date(nap.at).toISOString().slice(0, 19)}부터, 폰이 오면 다시 열어요)` : '열려 있음',
+          '마지막으로 다시 연 시간(ms)': stats.opened || '없음',
         }, null, 2));
       } else if (p === '/__parlor/warm' && req.method === 'POST') {
         // 폰이 곧 볼 그림들(아직 화면 밖). 한가할 때 하나씩 미리 줄여 둔다
@@ -1151,9 +1316,12 @@ export async function startMirror(o) {
     gone: cdp.gone, // Chrome이 통째로 꺼지면 끝난다
     get sid() { return current?.sid ?? ''; }, // 지금 탭을 쓰는 폰(시험용)
     evaluate: (expr) => evaluate(expr),
+    get napping() { return !!nap && !going; }, // 리스 화면을 닫아 두었는지(시험용)
+    get opening() { return !!opening; }, // 리스를 새로 여는 중인지(시험용)
     async close() {
       for (const res of clients) res.end();
-      clearInterval(deskTimer);
+      stopped = true;
+      clearInterval(deskTimer); clearInterval(napTimer); clearInterval(lookTimer);
       stopFinders();
       far?.close();
       shrinker?.close();

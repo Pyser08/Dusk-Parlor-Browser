@@ -73,7 +73,7 @@ jobs:
     timeout-minutes: 15
     strategy:
       fail-fast: false
-      matrix: { file: [mirror, far, exits] }
+      matrix: { file: [mirror, sleep, update, far, exits] }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

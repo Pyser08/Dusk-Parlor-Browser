@@ -11,11 +11,22 @@
   let line = new AbortController(); // 연결을 새로 이을 때, 죽은 연결에 걸려 있던 요청을 놓아준다
   let stale = () => {};             // 답이 없거나 거절되면 연결이 살아 있는지 확인한다(맨 아래)
   let flying = 0, lost = false;     // 보내는 중인 입력 수, 서버에 닿았는지 모르는 입력이 있는지
-  let waiting = null;               // 줄 맨 끝에서 아직 떠나지 않은 스크롤. 그 사이 더 밀었으면 새로 줄 세우지 않고 이것만 고친다
+  let waiting = null;               // 줄 맨 끝에서 아직 떠나지 않은 스크롤이나 끌기. 그 사이 더 밀었으면 새로 줄 세우지 않고 이것만 고친다
   let pressed = 0;                  // 폰에서 마지막으로 누르거나 친 때(스크롤은 빼고)
+  // 서버가 리스를 새로 여는 동안(오래 안 써서 닫아 두었거나 PC에서 쓴 것을 다시 읽을 때). 화면에는 마지막 모습이 그대로 있고,
+  // 누르거나 친 것은 모아 두었다가 새 화면이 오면 같은 요소에 이어서 보낸다
+  let doze = null; // { done, wake, typed: 그동안 친 칸 }
+  const nod = () => { if (!doze) { let wake; const done = new Promise((r) => { wake = r; }); doze = { done, wake, typed: new Set() }; } };
+  const awake = () => { const d = doze; doze = null; UI.opening(false); d?.wake(); };
   const post = (path, body) => {
-    const roll = path === 'event' && body.type === 'scroll';
-    if (roll && waiting?.i === body.i && waiting.f === body.f) {
+    if (doze && path === 'event') {
+      const d = docs.get(body.f) || top; // 번호는 새 화면에서 바뀌므로 요소로 적어 둔다
+      for (const k of ['i', 'a']) if (typeof body[k] === 'number' && body[k]) { const n = d.nodes.get(body[k]); if (n) body[k] = n; }
+      if (body.type === 'input' || body.type === 'change') doze.typed.add(body.i);
+      else if (!/^(scroll|hover)$/.test(body.type) && body.phase !== 'move') UI.opening(true);
+    }
+    const roll = path === 'event' && (body.type === 'scroll' || (body.type === 'drag' && body.phase === 'move'));
+    if (roll && waiting?.type === body.type && waiting.f === body.f && (body.type === 'drag' || waiting.i === body.i)) {
       for (const k of Object.keys(waiting)) delete waiting[k];
       Object.assign(waiting, body);
       return chain;
@@ -25,6 +36,8 @@
     flying++;
     chain = chain.then(async () => {
       if (waiting === body) waiting = null;
+      if (path === 'event') while (doze) await doze.done;
+      if (body.a?.nodeType) body.a = body.a._i;
       if (body.i?.nodeType) { // 먼저 그려 둔 것을 눌렀다. 진짜가 와서 번호가 붙을 때까지 기다린다
         const n = body.i;
         if (n._g) { n._g.hurry(); await n._g.done; }
@@ -170,6 +183,12 @@
         const el = root.getElementById('off');
         if (!on) { if (el.textContent === '리스를 다시 여는 중') el.hidden = true; return; }
         clearTimeout(offTimer); ensure(); el.textContent = '리스를 다시 여는 중'; el.hidden = false;
+      },
+      // 서버가 리스를 여는 동안 무엇을 눌렀을 때. 다 열리면 누른 것이 이어서 되고 사라진다
+      opening(on) {
+        const el = root.getElementById('off');
+        if (!on) { if (el.textContent === '리스를 여는 중') el.hidden = true; return; }
+        clearTimeout(offTimer); ensure(); el.textContent = '리스를 여는 중'; el.hidden = false;
       },
       // 다른 폰이 이 탭을 가져갔을 때: 화면을 덮어 누르지 못하게 하고, 원하면 여기서 다시 연다.
       // 처음 접속 때 한 번: Dusk Atelier 설치 안내. 닫으면 다시 띄우지 않는다
@@ -693,8 +712,57 @@
       }
     }
 
+    /** 새로 연 리스의 화면을 지금 화면에 맞춰 넣는다. 같은 요소는 그대로 두고 번호만 바꿔서, 깜빡이지 않고 보던 자리와 치던 글이 남는다 */
+    function refit(op) {
+      UI.revive(false);
+      nodes.clear(); modals.clear(); pops.clear();
+      quit();
+      for (const k of [...docs.keys()]) if (k !== 'top') docs.delete(k); // 플러그인 창은 새것으로 다시 잇는다
+      links.clear(); pendingOps.clear();
+      const typed = doze?.typed, id = (o) => attrOf(o, 'id') || '', cls = (o) => attrOf(o, 'class') || '';
+      const no = (o) => attrOf(o, 'data-chat-index') ?? attrOf(o, 'data-char-id');
+      // 이름이 같고, id와 번호표가 다르지 않으면 같은 것으로 본다. 클래스까지 같은 것을 먼저 찾는다
+      const like = (n, o, strict) => !n._g && !!n._o && !o.s && !n.shadowRoot && (o.n
+        ? n._o.n === o.n && n._o.ns === o.ns && !NO.test(o.n) && !o.m && !o.p && !modalish(n) && id(n._o) === id(o) && no(n._o) === no(o) && (!strict || cls(n._o) === cls(o))
+        : !n._o.n && !!n._o.t === !!o.t);
+      const modalish = (n) => n.localName === 'dialog' || n.hasAttribute('popover');
+      const fit = (n, o) => {
+        reg(num(o), n);
+        const old = n._o;
+        n._o = o;
+        if (!o.n) { if (o.t !== 8 && textIn(old) !== textIn(o)) n.data = textIn(o); return n; }
+        const A = old.a || [], B = o.a || [];
+        for (let q = 0; q < A.length; q += 2) if (attrOf(o, A[q]) == null) { Pics.off(n, A[q]); n.removeAttribute(A[q]); }
+        for (let q = 0; q < B.length; q += 2) if (attrOf(old, B[q]) !== B[q + 1] && safeAttr(n, B[q])) try { if (!Pics.put(n, B[q], B[q + 1])) n.setAttribute(B[q], B[q + 1]); } catch {}
+        fill(n, o);
+        if ('v' in o && !typed?.has(n)) setVal(n, o);
+        return n;
+      };
+      const fill = (n, o) => {
+        const l = [...n.childNodes].filter((c) => c._o), want = o.c || [];
+        let q = 0;
+        const arr = want.map((c) => {
+          let j = -1;
+          for (const strict of c.n ? [true, false] : [false]) { for (let k = q; k < l.length && (c.n || k < q + 3); k++) if (like(l[k], c, strict)) { j = k; break; } if (j >= 0) break; }
+          if (j < 0) return make(c);
+          q = j + 1;
+          return fit(l[j], c);
+        });
+        o.c = null;
+        if (n === document.head) arr.unshift(BASE);
+        if (arr.length !== n.childNodes.length || arr.some((c, k) => c !== n.childNodes[k])) setKids(n, arr);
+      };
+      last = -1;
+      const html = document.documentElement;
+      for (const [n, o] of [[html, op.root], [document.head, op.root.c?.find((c) => c.n === 'head')], [document.body, op.root.c?.find((c) => c.n === 'body')]]) if (n && o && !n._o) { setAttrs(n, []); n._o = { n: o.n, a: [] }; }
+      fit(html, op.root);
+      if (op.title) document.title = op.title;
+      awake();
+    }
+
     function applySnap(op) {
-      if (key === 'top') UI.revive(false);
+      if (op.soft && key === 'top' && document.documentElement._o) return refit(op);
+      if (key === 'top') { UI.revive(false); awake(); }
       nodes.clear();
       modals.clear(); pops.clear();
       quit();
@@ -724,6 +792,7 @@
     function apply(op) {
       if (op.op === 'snap') return applySnap(op);
       if (op.op === 'frame') { links.set(op.key, { parent: doc, owner: op.owner }); return; }
+      if (op.op === 'doze') return nod();
       if (op.op === 'revive') return UI.revive(true); // 서버의 리스 화면이 죽어 다시 여는 중
       if (op.op === 'dialog') return showDialog(op);
       if (op.op === 'file') return UI.file(op);
@@ -930,6 +999,7 @@
       for (const n of detached) forget(n);
       raise();
       peek(ops);
+      drag.glue?.();
       Pics.pump(); // 사라진 그림은 그만 받는다
       if (ops.some((o) => o.op === 'kids' || o.op === 'snap')) { refence(); warm(); }
       if (key === 'top') told(ops);
@@ -1219,7 +1289,7 @@
     let clicks = 0;
     function act(name, inBox) {
       const w = close();
-      if (guess) return 0; // 앞의 것이 아직 안 끝났다. 이번 것은 서버를 따른다
+      if (guess || doze) return 0; // 앞의 것이 아직 안 끝났다. 이번 것은 서버를 따른다
       // 앞의 누름이 다 끝난 뒤였으면 그것도 기억해 둔다(많이 바뀐 것은 지금 적으면 늦어지므로 버린다)
       if (w?.first && performance.now() - w.last > 120 && w.T.size < 60) learn(w);
       if (!name) return 0;
@@ -1437,6 +1507,75 @@
 
     const own = (e) => e.composedPath().some((t) => UI.owns(t));
 
+    // 이 방향으로 미는 것을 브라우저에 맡기지 않고 앱이 직접 다루겠다고 한 곳인가(CSS touch-action). 방향이 없으면 어느 쪽이든.
+    // 브라우저처럼 스크롤되는 상자까지만 올라가며 본다
+    function grips(n, dx = 0, dy = 0) {
+      if (n?.nodeType !== 1) n = n?.parentElement;
+      if (!n || /^(input|textarea|select)$/.test(n.localName)) return false; // 입력칸과 막대(range)는 폰이 스스로 다룬다
+      const side = Math.abs(dx) > Math.abs(dy), any = !dx && !dy, W = document.defaultView;
+      const stops = (v, x) => !/auto|manipulation/.test(v) && !(x ? /pan-(x|left|right)/ : /pan-(y|up|down)/).test(v);
+      let x = false, y = false;
+      for (; n; n = up(n)) {
+        if (n.nodeType !== 1) continue;
+        const c = W.getComputedStyle(n), v = c.touchAction || 'auto';
+        x ||= stops(v, true); y ||= stops(v, false);
+        if (any ? x && y : side ? x : y) return true;
+        if ((/auto|scroll/.test(c.overflowY) && n.scrollHeight > n.clientHeight + 1) || (/auto|scroll/.test(c.overflowX) && n.scrollWidth > n.clientWidth + 1)) return false;
+      }
+      return false;
+    }
+
+    // 끌려 다니는 상자를 손가락에 붙인다. 서버가 옮긴 자리만 따라가면 오가는 시간만큼 손가락에 뒤처진다.
+    // 서버가 손가락을 그대로 따라 옮기는 것(알린 만큼 정확히 움직임)을 보고 나서만, 그리고 그 방향으로만 붙인다. 게이지나 막힌 자리에는 안 붙는다
+    const firm = new WeakSet(); // 전에 손가락을 그대로 따라온 상자. 다음부터는 기다리지 않고 붙인다
+    function stick(n) {
+      if (n?.nodeType !== 1) n = n?.parentElement;
+      let el = null;
+      for (let c = n; c?.nodeType === 1; c = up(c)) { const p = document.defaultView.getComputedStyle(c).position; if (p === 'fixed') { el = c; break; } if (p === 'absolute') el ||= c; }
+      if (!el?.animate || !CSS.supports('translate', '1px')) return null;
+      const at = () => { const r = el.getBoundingClientRect(); return { x: r.left - T.x, y: r.top - T.y }; };
+      const T = { x: 0, y: 0 }, from = at(), told = [], on = { x: firm.has(el), y: firm.has(el) };
+      let was = from, want = { x: 0, y: 0 }, A = null, late = 0;
+      const paint = () => {
+        const b = at(), t = { x: on.x ? from.x + want.x - b.x : 0, y: on.y ? from.y + want.y - b.y : 0 };
+        if (Math.abs(t.x - T.x) < 0.5 && Math.abs(t.y - T.y) < 0.5) return;
+        const k = { translate: `${t.x}px ${t.y}px` };
+        if (A) A.effect.setKeyframes([k, k]); else { A = el.animate([k, k], { duration: 1, fill: 'both' }); A.pause(); }
+        T.x = t.x; T.y = t.y;
+      };
+      // 서버가 상자를 옮겼다. 우리가 알린 자리 가운데 하나와 같으면 손가락을 따르는 것이다
+      const glue = drag.glue = () => {
+        if (!el.isConnected) return off();
+        // 앱이 옮길 때마다 미끄러지게 해 둔 상자는, 미끄러지기 전의 자리를 재면 그만큼 두 번 움직인다. 다 간 자리로 놓고 잰다
+        for (const a of el.getAnimations()) if (/^(transform|translate|left|top|right|bottom)$/.test(a.transitionProperty)) a.finish();
+        const b = at();
+        if (Math.abs(b.x - was.x) < 0.5 && Math.abs(b.y - was.y) < 0.5) return;
+        was = b;
+        for (const k of ['x', 'y']) {
+          const d = b[k] - from[k], s = told.filter((p) => Math.abs(p[k] - d) < 2);
+          if (s.some((p) => Math.abs(p[k]) >= 6)) { on[k] = true; firm.add(el); } else if (!s.length) on[k] = false;
+        }
+        paint();
+        if (late && Math.hypot(T.x, T.y) < 2) off();
+      };
+      function off() {
+        clearTimeout(late);
+        if (drag.glue === glue) drag.glue = null;
+        if (!A) return;
+        const a = A, k = { translate: `${T.x}px ${T.y}px` };
+        A = null;
+        // 서버의 자리가 손을 뗀 자리와 다르면(가장자리에 막힘 등) 그리로 미끄러진다
+        if (el.isConnected && Math.hypot(T.x, T.y) > 2) el.animate([k, { translate: '0px 0px' }], { duration: 160, easing: 'cubic-bezier(.2,.8,.3,1)' });
+        T.x = T.y = 0;
+        a.cancel();
+      }
+      return {
+        sent: (p) => { told.push({ x: p.dx, y: p.dy }); if (told.length > 40) told.shift(); },
+        to: (x, y) => { want = { x, y }; paint(); },
+        drop: () => { late = setTimeout(off, 300); glue(); if (Math.hypot(T.x, T.y) < 2) off(); },
+      };
+    }
+
     function wire() {
       document.addEventListener('click', (e) => {
         if (own(e)) return; // 미러 안내 화면(파일 선택·받기)은 폰에서 그대로 동작
@@ -1537,6 +1676,7 @@
         const x = e.clientX;
         const y = e.clientY;
         clearTimeout(lp);
+        if (grips(t)) return; // 앱이 손짓을 직접 다루는 곳은 손가락을 그대로 넘긴다(아래)
         let fired = false;
         lp = setTimeout(() => {
           lp = null;
@@ -1588,6 +1728,9 @@
       }, true);
 
       // 드래그: 마우스는 바로, 터치는 꾹 누른(300ms) 뒤 움직이면 드래그. 짧게 밀면 그냥 스크롤.
+      // 앱이 손짓을 직접 다루겠다고 한 곳(touch-action. 떠 있는 단추, 게이지, 끌어 내리는 창)은 기다리지 않고 손가락을 그대로 넘긴다.
+      // 그런 끌기는 처음 누른 자리에서 움직인 만큼(dx, dy)만 알린다. 손가락 밑의 요소로 자리를 정하면, 따라오는 단추가
+      // 손가락 밑에 있을 때 폰과 서버의 단추 자리가 다른 만큼 어긋난다
       let start = null;
       let last = 0;
       let lastPt = null;
@@ -1598,35 +1741,54 @@
         if (!r || !(r.width > 0 && r.height > 0)) return { x, y };
         return { x, y, i: idOf.get(n), fx: (x - r.left) / r.width, fy: (y - r.top) / r.height };
       };
+      const placeOf = (p) => (start.free ? { dx: Math.round(p.x - start.x), dy: Math.round(p.y - start.y) } : spotAt(p.x, p.y));
       const sendMove = () => {
         tail = null;
         if (!lastPt || !drag.on) return;
         last = performance.now();
-        post('event', { f: key, type: 'drag', phase: 'move', ...spotAt(lastPt.x, lastPt.y) });
+        const p = placeOf(lastPt);
+        start.stick?.sent(p);
+        post('event', { f: key, type: 'drag', phase: 'move', ...p });
+      };
+      const begin = (free) => {
+        drag.on = true;
+        start.free = free;
+        start.stick = free ? stick(start.n) : null;
+        clearTimeout(start.hold);
+        post('event', { f: key, type: 'drag', phase: 'start', ...(free ? { free: 1, touch: start.mouse ? 0 : 1 } : {}), ...spotAt(start.x, start.y) });
       };
       document.addEventListener('pointerdown', (e) => {
-        if (e.button !== 0 || own(e)) return;
-        start = { x: e.clientX, y: e.clientY, t: performance.now(), mouse: e.pointerType === 'mouse' };
+        if (e.button !== 0 || own(e) || drag.on || !e.isPrimary) return;
+        const s = (start = { x: e.clientX, y: e.clientY, t: performance.now(), mouse: e.pointerType === 'mouse', n: deep(e) });
+        lastPt = null;
+        if (!s.mouse && grips(s.n)) s.hold = setTimeout(() => { if (start === s && !drag.on) begin(true); }, 250); // 누른 채 가만히 있는 것도 앱이 안다
       }, true);
       document.addEventListener('pointermove', (e) => {
-        if (!start) return;
-        const pt = { x: e.clientX, y: e.clientY };
+        if (!start || !e.isPrimary) return;
+        const pt = { x: e.clientX, y: e.clientY }, dx = pt.x - start.x, dy = pt.y - start.y;
         if (!drag.on) {
-          if (Math.hypot(pt.x - start.x, pt.y - start.y) < 8) return;
-          if (!start.mouse && performance.now() - start.t < 300) { start = null; return; }
-          if (drag.suppress) { start = null; return; } // 길게 누르기 메뉴가 이미 열림
-          drag.on = true;
-          post('event', { f: key, type: 'drag', phase: 'start', ...spotAt(start.x, start.y) });
+          if (Math.hypot(dx, dy) < 5) return;
+          const free = grips(start.n, dx, dy);
+          if (!free && Math.hypot(dx, dy) < 8) return;
+          if (!start.mouse && !free && performance.now() - start.t < 300) { start = null; return; }
+          if (drag.suppress && !free) { start = null; return; } // 길게 누르기 메뉴가 이미 열림
+          begin(free);
         }
         lastPt = pt;
+        start.stick?.to(dx, dy);
         if (performance.now() - last >= 40) sendMove();
         else if (!tail) tail = setTimeout(sendMove, 40);
       }, true);
       const end = (e) => {
+        if (!e.isPrimary) return;
+        clearTimeout(start?.hold);
         if (drag.on) {
           clearTimeout(tail);
+          tail = null;
           sendMove();
-          post('event', { f: key, type: 'drag', phase: 'end', ...spotAt(e.clientX, e.clientY) });
+          const p = lastPt ? placeOf(lastPt) : start.free ? { dx: 0, dy: 0 } : spotAt(e.clientX, e.clientY);
+          const s = start.stick, sent = post('event', { f: key, type: 'drag', phase: 'end', ...p });
+          if (s) sent.then(() => s.drop());
           drag.suppress = true;
           setTimeout(() => { drag.suppress = false; }, 400);
         }
@@ -1784,7 +1946,7 @@
   const back = () => { clearTimeout(tell); tell = 0; fails = 0; linked = true; UI.offline(false); };
   const connect = () => {
     seen = Date.now();
-    if (lost || flying) at = 0;
+    if (lost || (flying && !doze)) at = 0;
     lost = false;
     const e = (es = new EventSource('/__parlor/stream?v=2' + (sid ? '&sid=' + encodeURIComponent(sid) + (at ? '&at=' + at : '') : '')));
     e.addEventListener('hello', (m) => {
@@ -1804,7 +1966,7 @@
       seen = Date.now();
       let msg;
       try { msg = JSON.parse(m.data); } catch { return; }
-      if (msg && Array.isArray(msg.ops)) Texts.then(msg.x, () => { if (e !== es) return; if (msg.n) at = msg.n; onMessage(msg); });
+      if (msg && Array.isArray(msg.ops)) Texts.then(msg.x, () => { if (e !== es) return; if (msg.n) at = msg.n; heard(); onMessage(msg); });
     };
     e.onerror = () => {
       if (e !== es) return;
@@ -1816,7 +1978,7 @@
   // 폰이나 서버가 잠들었다 깨면 끊긴 줄도 모르고 옛 화면에 머문다. 화면을 다시 켰을 때 신호(15초마다)를 놓쳤으면 묻지 않고 바로 새로 잇고,
   // 방금까지 신호가 왔으면 물어보고 답이 없을 때만 새로 잇는다. 안드로이드는 앱이 뒤로 가면 5초 뒤에 인터넷을 끊어서, 그사이 잇기에 실패해
   // 쉬는 중일 수 있다(linked가 거짓). 그때도 기다리지 않고 바로 잇는다.
-  let asking = false;
+  let asking = false, heard = () => {};
   const check = async () => {
     if (gone || !es || !sid || asking) return;
     asking = true;
@@ -1832,6 +1994,14 @@
   // 다른 기기가 가져간 화면도, 이 기기를 다시 켜면 묻지 않고 이어받는다
   document.addEventListener('visibilitychange', () => { if (document.hidden) return; if (gone) location.reload(); else if (!linked || Date.now() - seen > 17000) { fails = 0; again(0); } else check(); });
   addEventListener('online', check);
+  // 보지 않는 화면이 연결을 잡고 있으면 서버가 리스를 쉬게 하지 못한다. 다른 주소로 가거나(뒤로 가기용으로 남는다),
+  // 숨긴 채 5분 동안 바뀐 것도 없으면 끊고, 다시 보면 위에서처럼 바로 잇는다
+  const leave = () => { if (gone || !es) return; es.close(); es = null; linked = false; clearTimeout(wait); clearTimeout(tell); tell = 0; };
+  let quiet = Date.now();
+  setInterval(() => { if (!document.hidden) quiet = Date.now(); else if (Date.now() - quiet > 300000) leave(); }, 10000);
+  addEventListener('pagehide', leave);
+  addEventListener('pageshow', (e) => { if (e.persisted) again(0); });
+  heard = () => { quiet = Date.now(); };
   stale = check;
   connect();
 })();

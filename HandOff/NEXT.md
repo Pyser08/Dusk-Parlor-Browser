@@ -1,6 +1,6 @@
 # 이어서 시작하기
 
-마지막 작업: 2026-12-31, 브랜치 `mirror-nopaint` (12-30에 `mirror`에 합치고 0.1.0을 정식으로 냄. 12-31의 버그 고침 세 건도 `mirror`에 합치고 사용자 서버에 올림).
+마지막 작업: 2026-12-31, 브랜치 `mirror-nopaint` (12-30에 `mirror`에 합치고 0.1.0을 정식으로 냄. 12-31의 버그 고침 세 건도 `mirror`에 합치고 사용자 서버에 올림. 그 뒤의 쉬는 화면 닫기, 떠 있는 단추, 스스로 업데이트는 `mirror-nopaint`에만 있음).
 
 ## 읽는 순서
 1. 이 문서
@@ -34,6 +34,7 @@ PARLOR_TARGET=http://127.0.0.1:7777 PARLOR_PROFILE=.parlor-profile-risubard npm 
 | `server/client/view.js`, `view.css`(RisuAI·PocketRisu), `bard.css`(RisuBard), `sheet.css` | 새 화면. 리스 요소에 이름표를 붙이고 모양을 입힘([SKIN.md](SKIN.md)). UI 창(밝기, 글꼴, 화면 고르기, 스킨, 기기 연결) |
 | `server/src/pair.mjs`, `qr.mjs`, `pair-cli.mjs` | 8자리 코드, 연결된 기기, 인증서, 같은 와이파이에서 찾기, QR |
 | `server/src/exits.mjs`, `server/ports.cjs` | 이미 있는 출구 쓰기: 바깥 주소 배우기, 리스 포트 이어받기, 밖에서 온 요청 막기 |
+| `server/src/cli.mjs`, `main.mjs`, `versions.mjs` | 켤 판 고르기, 서버 켜기, 새 판 받기와 되돌리기 |
 | `relay/relay.mjs`, `server/src/far.mjs` | 어디서든 연결: 중계, 중계에 나가서 기다리는 미러 쪽 |
 | `server/connect.command`, `connect.bat` | 켜져 있는 미러에서 새 QR과 코드 보기 |
 | `android/` | 안드로이드 앱. `bash build.sh`로 만들고, `PARLOR_DEBUG=1`이면 개발자 도구로 들여다볼 수 있는 판 |
@@ -43,6 +44,7 @@ PARLOR_TARGET=http://127.0.0.1:7777 PARLOR_PROFILE=.parlor-profile-risubard npm 
 | `server/bench/chat.mjs` | 성능 재기 `npm run bench` (리눅스 전용) |
 
 ## 다음 할 일
+0. [ ] **0.1.1 내기**(사용자가 시키면): 초안 PR을 `mirror`에 합치고, 태그 `app-0.1.1`로 정식 릴리스를 내요. APK와 `install.bat`도 붙여요. 태그 숫자와 `server/package.json`의 버전이 같아야 해요. 0.1.0을 쓰던 사람은 설치 파일을 한 번 더 돌려야 하고, 그다음부터 스스로 바뀌어요. 사용자 서버에서는 닫힌 뒤의 메모리와 다시 여는 시간을 재요(STATE.md '쉬는 화면 닫기, 떠 있는 단추, 스스로 업데이트').
 새 화면, 연결(QR·8자리 코드), 안드로이드 앱까지 만들어서 사용자가 폰으로 시험하는 중이에요(2026-12-29).
 1. [ ] **사용자가 실제 폰으로 써 본 결과 듣고 고치기.** 12-30에 써 보고 알려 준 느림·끊김·데이터 문제는 고쳤고, 고친 뒤의 느낌은 아직 못 들었어요.
 2. [ ] **사용자 서버에서 써 본 결과 듣고 고치기.** 12-30에 리스바드 앞에 넣었어요(되돌리는 명령과 백업 자리는 [STATE.md](STATE.md)). 진짜 도메인으로 연결되는 것까지 봤고, 실제 대화가 든 채로 쓰는 것은 아직 못 봤어요. nginx 말고 Cloudflare 터널 같은 다른 출구도 아직이에요. **중계는 이 서버에 올리지 않아요**(12-30 사용자 결정).
@@ -65,7 +67,7 @@ PARLOR_TARGET=http://127.0.0.1:7777 PARLOR_PROFILE=.parlor-profile-risubard npm 
 - [x] 윈도우에서 화면이 멈추던 것을 고친 것(f027355)을 `mirror`에 합치고, `main`의 README와 릴리스 설명의 윈도우 문구도 고침(12-30, 사용자가 시킴). 태그 `app-0.1.0`은 옮기지 않아서 릴리스의 소스 압축에는 이 고침이 없어요. 설치 파일은 `mirror`를 받으니 상관없어요.
 - [ ] 아카라이브에 글 올리기(사용자). 글과 사진은 저장소 밖 `/Users/home/dev/Dusk-Parlor-아카-v0.1.0/`에 있어요. 사진을 아카에 올려 받은 주소로 `v0.1.0-shots/…` 세 곳을 바꿔야 해요.
 - [ ] Termux는 진짜 안드로이드에서 오래 버티는지 먼저 해 보기(STATE.md '도커와 Termux'). 도커는 끝났고, 윈도우의 도커와 NAS는 아직 못 해 봤어요.
-있으면 좋은 것: 새 판이 나왔다고 앱과 서버에서 알려 주기, 컴퓨터를 켜면 저절로 켜지기, RisuAI에서 켜 둔 PC 화면이 폰에서 쓴 것을 덮지 않게 하기.
+있으면 좋은 것: 앱(APK)의 새 판 알리기, 업데이트에 서명 넣기, 컴퓨터를 켜면 저절로 켜지기, RisuAI에서 켜 둔 PC 화면이 폰에서 쓴 것을 덮지 않게 하기.
 
 0.1.0(2026-12-30, https://github.com/Pyser08/Dusk-Parlor-Browser/releases/tag/app-0.1.0): `mirror`의 837135b로 만든 APK(버전 번호 77)와 `install.bat`. 올린 파일 그대로 에뮬레이터에서 8자리 코드 연결, QR 연결, 옛 앱 위에 덮어 깔기(연결이 남음)를 확인했어요. 설명에 적은 한 줄 설치도 확인했어요(맥, PocketRisu). 다음 앱을 낼 때는 끝 숫자만 올려요(`server/package.json`).
 
@@ -84,7 +86,7 @@ PARLOR_TARGET=http://127.0.0.1:7777 PARLOR_PROFILE=.parlor-profile-risubard npm 
 끝난 것(2026-12-29): 새 화면(RisuAI·PocketRisu), QR·코드 연결, 안드로이드 앱, 폴더째 넣고 설치, 세 리스 호환표, 직접 열기와 데이터·시간 비교, 압축, 그림 줄이기.
 
 ## 알아 둘 것
-- 시험은 112건이고 맥에서 모두 통과해요. '파일 내보내기' 1건은 작업했던 리눅스 환경에서 파일 이름이 `download`로 나와 실패했어요(맥에서는 통과).
+- 시험은 121건이고 맥에서 모두 통과해요. '파일 내보내기' 1건은 작업했던 리눅스 환경에서 파일 이름이 `download`로 나와 실패했어요(맥에서는 통과).
 - 최신 PocketRisu·RisuAI 서버는 Node 22.6.0에서 뜨지 않았어요. 22.23.3에서는 떴어요.
 - Chrome은 스스로 찾아요. 다른 것을 쓰려면 `CHROME_BIN`을 정해요.
 - 앱 서명 열쇠는 저장소 밖 `~/.dusk-parlor/`(android.keystore, .pass)에 있어요. **잃어버리면 이미 깐 앱 위에 새 판을 덮어 깔 수 없으니** 따로 보관해야 해요. 저장소에 넣거나 내용을 보여 주지 않아요.

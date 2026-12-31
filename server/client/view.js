@@ -322,7 +322,8 @@
   const skinCss = () => String(ui() === 'base' || ui() === 'dusk' ? '' : lookOf(ui())).replace(/@import[^;]*;?/gi, '').replace(/url\(\s*(['"]?)(?!data:|#)[^)]*\)/gi, 'none');
   let suit = RISU;
   const wear = () => {
-    const now = kind === 'bard' ? BARD : RISU;
+    // 리스바드의 모양은 리스바드가 붙여 둔 이름표(data-skin-part)에 바로 걸리는 것이 있어, 원래 화면을 쓸 때는 아예 뺀다
+    const now = kind !== 'bard' ? RISU : any() ? BARD : '';
     if (now !== suit) { suit = now; if (sheet) sheet.replaceSync(BOTH + now); else tags[0].textContent = BOTH + now; }
     try { skinSheet?.replaceSync(any() ? skinCss() : ''); } catch {}
   };
@@ -398,7 +399,35 @@
       <h3>글꼴</h3>${seg('font', opt.font, [['read', '바탕'], ['ui', '고딕'], ['risu', '리스 글꼴']])}
       <div class="row"><span>글자 크기</span><button class="step" data-size="-5" aria-label="작게">−</button><output>${opt.size}%</output><button class="step" data-size="5" aria-label="크게">+</button></div>
       <h3>화면마다 고르기</h3>${PART.map(([k, t]) => `<div class="row"><span>${t}</span>${seg('on.' + k, opt.on[k] ? '1' : '0', [['1', '새 화면'], ['0', '기본']])}</div>`).join('')}`}
-      <h3>기기</h3><button class="line" data-do="pair">다른 기기 연결</button><button class="line" data-do="devices">연결된 기기</button>${window.ParlorApp ? '<button class="line" data-do="servers">서버 바꾸기</button>' : ''}`;
+      <h3>기기</h3><button class="line" data-do="pair">다른 기기 연결</button><button class="line" data-do="devices">연결된 기기</button>${window.ParlorApp ? '<button class="line" data-do="servers">서버 바꾸기</button>' : ''}
+      <h3>서버</h3><div id="ver">${ver()}</div>`;
+    if (!news) check();
+  }
+  // 서버의 새 버전. 서버가 한 시간마다 보고 아무도 안 쓸 때 스스로 바꾸고, 여기서는 바로 바꿀 수 있다
+  let news = null, note = '', busy = false;
+  const ver = () => {
+    if (!news) return `<div class="row"><span>${note || '버전을 확인하는 중'}</span></div>`;
+    const { now, next, can, auto } = news;
+    return `<div class="row"><span>${esc(now)}<small${note ? ' role="status"' : ''}>${note || (next ? `새 버전이 나왔어요 (${esc(next)})` : can ? '최신 버전이에요' : '이 서버는 스스로 업데이트하지 않아요')}</small></span>${can ? `<button class="pill${next ? ' go' : ''}" data-do="${next ? 'update' : 'check'}"${busy ? ' disabled' : ''}>${next ? '업데이트' : '새 버전 확인'}</button>` : ''}</div>
+      ${can ? `<div class="row"><span>자동 업데이트<small>새 버전이 나오면 쓰지 않을 때 바꿔요</small></span>${seg('auto', auto ? '1' : '0', [['1', '켜기'], ['0', '끄기']])}</div>` : ''}`;
+  };
+  const tell = (t) => { note = t; const e = $('ver'); if (e) e.innerHTML = ver(); };
+  async function check() {
+    try { news = await call('update'); tell(''); } catch { tell('버전을 확인하지 못했어요'); }
+  }
+  async function update() {
+    const was = news.now;
+    busy = true; tell('업데이트하는 중이에요. 1분쯤 걸려요');
+    try {
+      if ((await call('update', { go: 1 })).wait) { busy = false; tell('답변이 끝난 뒤에 눌러 주세요'); return; }
+    } catch { busy = false; tell('업데이트하지 못했어요. 잠시 뒤에 다시 눌러 주세요'); return; }
+    // 서버가 새로 켜지면 다시 이어진다. 화면 코드가 바뀌었으면 화면도 저절로 새로 열린다
+    for (let q = 0; q < 90; q++) {
+      await new Promise((r) => setTimeout(r, 1000));
+      const x = await call('update').catch(() => null);
+      if (x && x.now !== was) { news = x; busy = false; tell(''); return; }
+    }
+    busy = false; tell('업데이트하지 못했어요. 잠시 뒤에 다시 눌러 주세요');
   }
   // 넣은 파일을 써 보는 동안 아래에 뜬다. 정하기 전에는 리스를 이리저리 눌러 볼 수 있다
   function trying() {
@@ -430,7 +459,7 @@
       box.innerHTML = back('연결된 기기') + list.map((d) => `<div class="row"><span>${esc(d.name)}${d.me ? ' <small>이 기기</small>' : ''}<small>${esc(new Date(d.at).toLocaleDateString('ko', { month: 'long', day: 'numeric' }))} 연결</small></span><button class="pill" data-cut="${d.id}">연결 끊기</button></div>`).join('');
     } catch { box.innerHTML = back('연결된 기기') + '<p class="err">목록을 받지 못했어요</p>'; }
   }
-  const open = () => { put(); main(); $('veil').hidden = false; $('gear').hidden = true; box.scrollTop = 0; };
+  const open = () => { if (!busy) { news = null; note = ''; } put(); main(); $('veil').hidden = false; $('gear').hidden = true; box.scrollTop = 0; };
   const close = () => { clearInterval(tick); $('veil').hidden = true; gear(); };
   $('gear').onclick = open;
   $('veil').onclick = (e) => { if (e.target.id === 'veil') close(); };
@@ -441,6 +470,7 @@
       if (d.ui === ui()) return;
       const y = box.scrollTop; api.set({ ui: d.ui, trial: null }); main(); box.scrollTop = y;
       box.querySelector('.card[aria-checked=true]')?.focus({ preventScroll: true });
+    } else if (d.set === 'auto') { try { news = await call('update', { auto: d.v === '1' }); tell(''); } catch { tell('바꾸지 못했어요. 서버와 연결됐는지 확인해 주세요'); }
     } else if (d.set) {
       const [a, k] = d.set.split('.');
       api.set(k ? { on: { [k]: +d.v } } : { [a]: d.v });
@@ -453,6 +483,8 @@
     else if (d.do === 'main') { clearInterval(tick); main(); }
     else if (d.do === 'pair') pair();
     else if (d.do === 'devices') devices();
+    else if (d.do === 'check') { tell('확인하는 중'); check(); }
+    else if (d.do === 'update') update();
     else if (d.do === 'servers') window.ParlorApp.home();
     else if (d.do === 'bare') { const id = ui(); api.set({ ui: 'dusk', trial: null, files: opt.files.filter((f) => f.id !== id) }); drop(id); main(); }
   };
