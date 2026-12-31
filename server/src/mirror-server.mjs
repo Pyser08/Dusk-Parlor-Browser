@@ -250,7 +250,7 @@ export async function startMirror(o) {
   let nap = null;     // 재웠으면 { place, at }
   let opening = null; // 리스를 새로 여는 중이면 그 약속
   let going = null;   // 재우는 중이면 그 약속
-  let openedAt = Date.now(), busyAt = 0, buried = null, stopped = false;
+  let openedAt = Date.now(), busyAt = 0, buried = null, stopped = false, awake = false; // awake: 재울 수 없는 Chrome
   let pcCalls = 0, pcAt = 0; // PC에서 이 서버를 거쳐 가는 중인 요청 수, 마지막으로 저장하거나 답변을 받은 때
   const calls = new Map(); // 폰이 없는 동안 리스가 보낸 요청. 번호 → { t, save }
 
@@ -575,7 +575,14 @@ export async function startMirror(o) {
     nap = { place, at: Date.now() };
     hush = true;
     await settle();
-    await new Promise((ok) => { buried = ok; setTimeout(ok, 5000); page.send('Page.crash').catch(() => {}); });
+    // 충돌을 일으켜(Page.crash) 없애면 안 된다. 우분투의 apport 같은 도구가 그 메모리를 통째로 받아 적느라 몇 분 동안 끝나지 않고,
+    // 그사이에는 다시 열 수도 없다. chrome://kill은 덤프를 남기지 않고 바로 끝낸다
+    const dead = await new Promise((ok) => { buried = () => ok(true); setTimeout(ok, 5000); page.send('Page.navigate', { url: 'chrome://kill' }).catch(() => {}); });
+    if (!dead) { // 이 Chrome에서는 닫히지 않는다. 도로 열고 다시는 재우지 않는다
+      console.error('[parlor] 쉬는 화면을 닫지 못했어요. 그대로 열어 둘게요');
+      awake = true; // nap을 둔 채로 불러야 새로 고침이 아니라 리스 주소로 간다
+      return void await openRisu(place);
+    }
     dbg('재움', JSON.stringify({ ...place, text: place.text?.length }));
   }
   const napTimer = setInterval(async () => {
@@ -586,7 +593,7 @@ export async function startMirror(o) {
     }
     // PC에서 이 서버를 거쳐 리스를 쓰고 있으면 끊기지 않게 미룬다
     if (found && state.update !== false && !pcCalls && Date.now() - pcAt > (REST || 600000)) return swap().catch((e) => console.error('[parlor]', e.message));
-    if (!nap && REST > 0) enqueue(() => (going = doze().finally(() => { going = null; })));
+    if (!nap && REST > 0 && !awake) enqueue(() => (going = doze().finally(() => { going = null; })));
   }, Math.min(30000, Math.max(100, (REST || 600000) / 4)));
   napTimer.unref();
   watchCalls(true);
