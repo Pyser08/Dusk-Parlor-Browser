@@ -180,6 +180,7 @@ export async function startMirror(o) {
   };
 
   async function evalIn(rec, expression) {
+    if (nap && !going && !opening) throw new Error('리스 화면이 쉬는 중'); // 닫힌 화면에 물으면 답이 영영 오지 않는다
     const params = { expression, returnByValue: true, awaitPromise: true };
     if (rec.contextId) params.contextId = rec.contextId;
     const r = await rec.sess.send('Runtime.evaluate', params);

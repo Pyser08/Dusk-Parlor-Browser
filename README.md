@@ -3,7 +3,7 @@
 RisuAI, PocketRisu, RisuBard를 **내 서버에서 돌리고, 폰에는 화면만 보내는** 앱이에요.
 폰이 리스를 직접 실행하지 않아서 가볍고, 앱을 나갔다 와도 처음부터 다시 불러오지 않아요.
 
-> **0.1.0, 처음 나온 판이에요.** 쓰기 전에 리스 데이터를 꼭 백업해 주세요. 여러 기종의 진짜 폰에서는 아직 확인하지 못했어요.
+> **아직 초기 버전이에요.** 쓰기 전에 리스 데이터를 꼭 백업해 주세요. 여러 기종의 진짜 폰에서는 아직 확인하지 못했어요.
 
 [**안드로이드 앱 받기**](https://github.com/Pyser08/Dusk-Parlor-Browser/releases) · [문제 알리기](https://github.com/Pyser08/Dusk-Parlor-Browser/issues)
 

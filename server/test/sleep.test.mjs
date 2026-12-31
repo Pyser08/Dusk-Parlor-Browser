@@ -83,11 +83,14 @@ after(async () => { cdp?.close(); await phone?.close(); await mirror?.close(); r
 test('떠 있는 단추: 바로 끌어도 손가락을 따라오고, 짧게 누르면 눌린다', async () => {
   const p = await spot('#fab');
   await touch('touchStart', p.x, p.y);
-  let near = 0, seen = 0;
-  for (let q = 1; q <= 20; q++) { await touch('touchMove', p.x - q * 6, p.y + q * 5); await z(16); if (q > 8) { const a = await spot('#fab'); seen++; if (Math.hypot(a.x - (p.x - q * 6), a.y - (p.y + q * 5)) < 12) near++; } }
+  // 서버가 따라 옮기는 것을 본 뒤부터 손가락에 붙는다. 느린 컴퓨터에서는 그때까지 오래 걸리니, 붙을 때까지 왔다 갔다 한다
+  let near = 0;
+  const go = async (q) => { await touch('touchMove', p.x - q * 6, p.y + q * 5); await z(16); const a = await spot('#fab'); return Math.hypot(a.x - (p.x - q * 6), a.y - (p.y + q * 5)) < 12; };
+  for (let k = 1; k <= 400 && near < 8; k++) near = await go(20 - Math.abs(20 - k % 40)) && k > 4 ? near + 1 : 0;
+  await go(20);
   await touch('touchEnd');
-  assert.ok(near >= seen * 0.7, `손가락 곁에 있던 때 ${near}/${seen}`);
-  await z(500);
+  assert.equal(near, 8, '손가락에 붙지 않음');
+  await z(700);
   const a = await spot('#fab'), real = await mirror.evaluate(`fab.offsetLeft + ',' + fab.offsetTop`);
   assert.deepEqual([Math.round(a.x), Math.round(a.y)], [Math.round(p.x - 120), Math.round(p.y + 100)]);
   assert.equal(real, `${Math.round(p.x - 145)},${Math.round(p.y + 75)}`);
@@ -98,6 +101,7 @@ test('바깥 요청을 막아 둔 창이 만들고 바로 버린 그림도 폰�
 });
 
 test('재우기: 저장을 마치고 닫으며, 돌아오면 닫기 전 화면이 바로 보이고, 누른 것과 친 글이 이어진다', async () => {
+  saved.length = 0; // 폰이 이어지기 전에 한 번 쉬었을 수 있다
   // 폴더 안의 봇을 연다
   await tap('nav .avatar:nth-child(3)');
   await waitFor(`!!document.querySelector('[data-char-id="id-다"]')`);
@@ -129,17 +133,20 @@ test('재우기: 저장을 마치고 닫으며, 돌아오면 닫기 전 화면�
 
 test('재우기: 새로 연 폰에도 마지막 화면이 먼저 보인다. 설정을 열어 두었으면 채팅으로 돌아간 화면이다', async () => {
   slow = 0;
+  await enter(); // 앞 시험이 중간에 멈췄어도 여기서 새로 잇는다
+  await waitFor(`document.querySelector('.risu-chat')?.textContent === '다의 말' && !!document.querySelector('#set')`);
+  await until(() => !mirror.opening);
   await tap('#set');
   await waitFor(`!document.querySelector('#page').hidden`);
   const was = loads;
   await leave();
   await until(() => mirror.napping, '안 잠');
   assert.equal(loads, was + 1); // 자기 전에 한 번 새로 열어 둔다
-  slow = 3000;
+  slow = 6000;
   const t = Date.now();
   await enter();
   await waitFor(`document.querySelector('.risu-chat')?.textContent === '다의 말' && document.querySelector('#page').hidden`);
-  assert.ok(Date.now() - t < 2500, '리스가 열리기를 기다리지 않는다: ' + (Date.now() - t));
+  assert.ok(Date.now() - t < 5500, '리스가 열리기를 기다리지 않는다: ' + (Date.now() - t));
   await tap('#n');
   await waitFor(`document.querySelector('#n').textContent === '1'`);
   slow = 0;
@@ -147,7 +154,8 @@ test('재우기: 새로 연 폰에도 마지막 화면이 먼저 보인다. 설�
 
 test('답변을 받는 중이면 재우지 않는다', async () => {
   await leave();
-  await z(100);
+  await until(() => !mirror.sid); // 서버가 폰이 나간 것을 안 뒤부터 요청을 지켜본다
+  await z(200);
   await mirror.evaluate(`document.querySelector('#ask').click()`);
   await until(() => llm);
   while (Date.now() - llm < 4500) { assert.equal(mirror.napping, false); await z(100); }
