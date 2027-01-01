@@ -33,7 +33,7 @@ export async function launchChrome({ bin, userDataDir, extraArgs = [] } = {}) {
   });
   const wsUrl = await new Promise((res, rej) => {
     let buf = '';
-    const t = setTimeout(() => rej(new Error('Chrome 시작 시간 초과: ' + buf.slice(-400))), 20000);
+    const t = setTimeout(() => rej(new Error('Chrome 시작 시간 초과: ' + buf.slice(-400))), 45000); // 느린 컴퓨터에서 처음 켤 때는 20초를 넘기도 한다
     proc.stderr.on('data', (d) => {
       buf += d;
       const m = buf.match(/DevTools listening on (ws:\/\/\S+)/);

@@ -475,7 +475,13 @@ export async function startMirror(o) {
   // RisuBard·PocketRisu는 옛 화면의 저장을 스스로 거절하지만 RisuAI에는 그런 장치가 없다. 그런 리스에서는 PC가 저장하면
   // 서버 화면의 저장을 붙들어 두고(저장된 척 답한다), 폰이 쓰기 전에 반드시 새로 연다. 새로 열면 그 화면이 들고 있던 것은 버려진다.
   const SAVES = ['write', 'patch', 'remove'].map((x) => ({ urlPattern: `*/api/${x}*` }));
-  const making = async () => (nap ? false : evaluate("!!document.querySelector('.loadmove')").catch(() => true));
+  // 리스 화면이 막 바뀌는 사이에는 물을 수 없다. 잠깐씩 기다렸다 다시 묻고, 5초가 지나도 모르면 만드는 중으로 친다
+  const making = async () => {
+    for (let q = 0; !nap; q++) {
+      try { return await evaluate("!!document.querySelector('.loadmove')"); } catch { if (q >= 25) return true; await new Promise((r) => setTimeout(r, 200)); }
+    }
+    return false;
+  };
   const saveGrace = o.saveGrace ?? 10000; // 폰에서 방금 만진 것은 아직 저장 전일 수 있다
   const sending = new Set(); // PC가 지금 보내고 있는 저장
   async function guardSaves() {
