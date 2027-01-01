@@ -506,12 +506,13 @@ export async function startMirror(o) {
   page.on((m) => { if (m.method === 'Fetch.requestPaused') onSave(m.params).catch(() => {}); });
 
   // ── 쉬는 화면 재우기 ──
-  // 리스 화면은 폰을 닫아도 서버 Chrome에 열려 있어서 메모리를 계속 쓴다(데이터가 큰 리스는 2GB). 아무도 안 쓴 지 10분이 지나면
+  // 리스 화면은 폰을 닫아도 서버 Chrome에 열려 있어서 메모리를 계속 쓴다(데이터가 큰 리스는 2GB). 그런 리스는 다시 여는 데도
+  // 20초 넘게 걸리므로 그냥 열어 두고, UI 창에서 '쉴 때 메모리 비우기'를 켠 사람만(state.rest) 아무도 안 쓴 지 10분이 지나면
   // 화면을 닫아 돌려주고, 폰이 다시 오면 닫기 전의 마지막 화면을 바로 보여 준 뒤 리스를 열어 있던 봇으로 돌아가 이어 붙인다.
   // 빈 주소로 옮기는 것으로는 안 된다: Chrome이 '뒤로 가기'용으로 옛 화면을 들고 있다. 화면 프로세스를 없애야 돌아온다.
   // 답변을 만드는 중이거나 플러그인이 일하는 중(기억 정리 등)이면 재우지 않는다
-  const REST = o.sleep ?? 600000; // 0이면 재우지 않는다
-  const CALM = Math.min(120000, (REST || 600000) / 5); // 긴 요청이 끝나고 이만큼 더 기다린다(플러그인은 요청을 이어서 보낸다)
+  const REST = o.sleep || 600000;
+  const CALM = Math.min(120000, REST / 5); // 긴 요청이 끝나고 이만큼 더 기다린다(플러그인은 요청을 이어서 보낸다)
   // 폰이 없는 동안 리스가 보내는 요청을 본다. 늘 이어 두는 연결과 그림은 빼고, 진행 중인 것과 오래 걸린 것이 있으면 일하는 중이다
   page.on((m) => {
     if (!m.method.startsWith('Network.')) return;
@@ -555,7 +556,7 @@ export async function startMirror(o) {
     for (let q = 0; q < 100; q++) { await new Promise((r) => setTimeout(r, 100)); if (q > 15 && ![...calls.values()].some((c) => c.save)) break; }
   }
   async function doze() {
-    if (nap || clients.size || REST <= 0) return;
+    if (nap || clients.size || !state.rest) return;
     const place = await evaluate('__parlor.place()').catch(() => null);
     if (!place || place.edit || clients.size) return;
     // 설정이나 플러그인 창을 열어 두었거나 옛 말까지 올려 보던 채면, 다시 열었을 때와 화면이 다르다. 폰이 먼저 볼 마지막 화면이
@@ -587,15 +588,15 @@ export async function startMirror(o) {
     dbg('재움', JSON.stringify({ ...place, text: place.text?.length }));
   }
   const napTimer = setInterval(async () => {
-    if (opening || going || clients.size || swapping) return;
+    if (opening || going || clients.size || swapping || !(found || state.rest)) return;
     if (!nap) {
-      if (dialog || choosers.size || Date.now() - leftAt < (REST || 600000) || toiling()) return;
+      if (dialog || choosers.size || Date.now() - leftAt < REST || toiling()) return;
       if (await making()) { busyAt = Date.now(); return; }
     }
     // PC에서 이 서버를 거쳐 리스를 쓰고 있으면 끊기지 않게 미룬다
-    if (found && state.update !== false && !pcCalls && Date.now() - pcAt > (REST || 600000)) return swap().catch((e) => console.error('[parlor]', e.message));
-    if (!nap && REST > 0 && !awake) enqueue(() => (going = doze().finally(() => { going = null; })));
-  }, Math.min(30000, Math.max(100, (REST || 600000) / 4)));
+    if (found && state.update !== false && !pcCalls && Date.now() - pcAt > REST) return swap().catch((e) => console.error('[parlor]', e.message));
+    if (!nap && state.rest && !awake) enqueue(() => (going = doze().finally(() => { going = null; })));
+  }, Math.min(30000, Math.max(100, REST / 4)));
   napTimer.unref();
   watchCalls(true);
 
@@ -1079,12 +1080,13 @@ export async function startMirror(o) {
         if (req.method === 'POST') {
           const d = await readJson(req);
           if (typeof d.auto === 'boolean') { state.update = d.auto; saveState(); }
+          else if (typeof d.rest === 'boolean') { state.rest = d.rest; saveState(); }
           else if (o.update && found) {
             if (await making()) { json({ wait: true }); return; } // 답변을 만드는 중
             await swap();
           }
         } else await look().catch(() => {});
-        json({ now: o.version || '', next: found?.v || '', can: !!o.update, auto: state.update !== false });
+        json({ now: o.version || '', next: found?.v || '', can: !!o.update, auto: state.update !== false, rest: !!state.rest, min: REST / 60000 });
         return;
       }
       if (p === '/__parlor/devices') { json({ list: devices.list(sessionOf(req)) }); return; }

@@ -22,7 +22,7 @@ h3{font-size:14px;font-weight:600;color:var(--soft);margin:20px 0 8px}
 .seg button{flex:1 1 auto;min-height:44px;padding:0 10px;border-radius:22px;color:var(--soft);font-weight:600;font-size:15px;white-space:nowrap}
 .seg [aria-checked=true]{background:var(--key);color:var(--on)}
 .row{display:flex;align-items:center;gap:8px;min-height:56px}.row>span:first-child{flex:1;min-width:0;overflow-wrap:anywhere}.row small{display:block;color:var(--soft);font-size:13px}
-.row .seg{flex:none}.row .seg button{min-height:40px;font-size:14px;padding:0 14px}
+#ver .row{padding:6px 0}.row .seg{flex:none}.row .seg button{min-height:40px;font-size:14px;padding:0 14px}
 output{min-width:56px;text-align:center;font-variant-numeric:tabular-nums}
 .step{width:44px;height:44px;border-radius:22px;background:var(--line);font-size:20px}
 .pill{min-height:44px;padding:0 18px;border-radius:22px;background:var(--line);font-weight:600;font-size:15px;display:inline-flex;align-items:center;cursor:pointer;white-space:nowrap}

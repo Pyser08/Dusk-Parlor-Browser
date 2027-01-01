@@ -407,9 +407,10 @@
   let news = null, note = '', busy = false;
   const ver = () => {
     if (!news) return `<div class="row"><span>${note || '버전을 확인하는 중'}</span></div>`;
-    const { now, next, can, auto } = news;
+    const { now, next, can, auto, rest, min } = news;
     return `<div class="row"><span>${esc(now)}<small${note ? ' role="status"' : ''}>${note || (next ? `새 버전이 나왔어요 (${esc(next)})` : can ? '최신 버전이에요' : '이 서버는 스스로 업데이트하지 않아요')}</small></span>${can ? `<button class="pill${next ? ' go' : ''}" data-do="${next ? 'update' : 'check'}"${busy ? ' disabled' : ''}>${next ? '업데이트' : '새 버전 확인'}</button>` : ''}</div>
-      ${can ? `<div class="row"><span>자동 업데이트<small>새 버전이 나오면 쓰지 않을 때 바꿔요</small></span>${seg('auto', auto ? '1' : '0', [['1', '켜기'], ['0', '끄기']])}</div>` : ''}`;
+      ${can ? `<div class="row"><span>자동 업데이트<small>새 버전이 나오면 쓰지 않을 때 바꿔요</small></span>${seg('auto', auto ? '1' : '0', [['1', '켜기'], ['0', '끄기']])}</div>` : ''}
+      <div class="row"><span>쉴 때 메모리 비우기<small>${min}분 동안 안 쓰면 리스를 닫아요. 데이터가 많으면 다시 열 때 오래 걸려요</small></span>${seg('rest', rest ? '1' : '0', [['1', '켜기'], ['0', '끄기']])}</div>`;
   };
   const tell = (t) => { note = t; const e = $('ver'); if (e) e.innerHTML = ver(); };
   async function check() {
@@ -470,7 +471,7 @@
       if (d.ui === ui()) return;
       const y = box.scrollTop; api.set({ ui: d.ui, trial: null }); main(); box.scrollTop = y;
       box.querySelector('.card[aria-checked=true]')?.focus({ preventScroll: true });
-    } else if (d.set === 'auto') { try { news = await call('update', { auto: d.v === '1' }); tell(''); } catch { tell('바꾸지 못했어요. 서버와 연결됐는지 확인해 주세요'); }
+    } else if (d.set === 'auto' || d.set === 'rest') { try { news = await call('update', { [d.set]: d.v === '1' }); tell(''); } catch { tell('바꾸지 못했어요. 서버와 연결됐는지 확인해 주세요'); }
     } else if (d.set) {
       const [a, k] = d.set.split('.');
       api.set(k ? { on: { [k]: +d.v } } : { [a]: d.v });

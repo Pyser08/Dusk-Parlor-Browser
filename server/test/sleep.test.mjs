@@ -100,6 +100,21 @@ test('바깥 요청을 막아 둔 창이 만들고 바로 버린 그림도 폰�
   await waitFor(`document.querySelector('#fr')?.contentDocument?.querySelector('#p')?.naturalWidth === 20`);
 });
 
+const ask = (body) => evalOn(`fetch('/__parlor/update', ${body ? `{ method: 'POST', headers: { 'content-type': 'application/json' }, body: ${JSON.stringify(JSON.stringify(body))} }` : '{}'}).then((r) => r.json())`);
+
+test('재우기: 켜기 전에는 아무도 안 써도 리스를 열어 둔다', async () => {
+  assert.equal((await ask()).rest, false);
+  await leave();
+  await until(() => !mirror.sid);
+  const was = loads;
+  await z(3600); // 쉬는 시간의 세 배
+  assert.equal(mirror.napping, false);
+  await enter();
+  await waitFor(`!!document.querySelector('nav')`);
+  assert.equal(loads, was);
+  assert.equal((await ask({ rest: true })).rest, true);
+});
+
 test('재우기: 저장을 마치고 닫으며, 돌아오면 닫기 전 화면이 바로 보이고, 누른 것과 친 글이 이어진다', async () => {
   saved.length = 0; // 폰이 이어지기 전에 한 번 쉬었을 수 있다
   // 폴더 안의 봇을 연다
@@ -167,8 +182,7 @@ test('새 판: 폰이 이어져 있으면 두고, 아무도 안 쓰면 스스로
   await enter();
   await waitFor(`!!document.querySelector('.risu-chat')`);
   update.found = { v: '1.0.1' };
-  const ask = (body) => evalOn(`fetch('/__parlor/update', ${body ? `{ method: 'POST', headers: { 'content-type': 'application/json' }, body: ${JSON.stringify(JSON.stringify(body))} }` : '{}'}).then((r) => r.json())`);
-  assert.deepEqual(await ask(), { now: '1.0.0', next: '1.0.1', can: true, auto: true });
+  assert.deepEqual(await ask(), { now: '1.0.0', next: '1.0.1', can: true, auto: true, rest: true, min: 0.02 });
   await z(2000);
   assert.equal(update.got, 0);
   assert.equal((await ask({ auto: false })).auto, false);
@@ -179,6 +193,7 @@ test('새 판: 폰이 이어져 있으면 두고, 아무도 안 쓰면 스스로
   await enter();
   await waitFor(`!!document.querySelector('.risu-chat')`);
   await ask({ auto: true });
+  await ask({ rest: false }); // 리스를 열어 두는 사람(기본)도 새 판을 받는다
   await leave();
   await until(() => update.swapped, '안 바뀜');
   assert.deepEqual([update.got, update.swapped], [1, 1]);

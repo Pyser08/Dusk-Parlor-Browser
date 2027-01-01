@@ -87,11 +87,12 @@ test('릴리스가 나오면 바꾸고, 켜지지 않는 판이면 돌아온다'
   const cookie = (await fetch(url + 'pair', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code }) })).headers.get('set-cookie').split(';')[0];
   const ask = async (body) => { const r = await fetch(url + 'update', { method: body ? 'POST' : 'GET', headers: { cookie, 'content-type': 'application/json' }, body: body && JSON.stringify(body) }); if (!r.ok) throw new Error(r.status); return r.json(); };
   assert.equal((await fetch(url + 'update', { headers: { accept: 'application/json' }, redirect: 'manual' })).status === 200, false); // 연결한 기기만
-  assert.deepEqual(await ask(), { now: v1, next: v2, can: true, auto: true });
+  assert.deepEqual(await ask(), { now: v1, next: v2, can: true, auto: true, rest: false, min: 10 });
+  assert.equal((await ask({ rest: true })).rest, true);
   assert.equal((await ask({ auto: false })).auto, false);
   await ask({ go: 1 });
   const b = await until(async () => { const x = await ask(); return x.now === v2 && x; }, '새 판이 안 켜짐');
-  assert.deepEqual(b, { now: v2, next: '', can: true, auto: false }); // 연결한 기기와 고른 것이 그대로
+  assert.deepEqual(b, { now: v2, next: '', can: true, auto: false, rest: true, min: 10 }); // 연결한 기기와 고른 것이 그대로
   assert.equal(JSON.parse(readFileSync(path.join(base, 'package.json'))).version, v1); // 설치한 파일은 그대로
   assert.ok(existsSync(path.join(base, 'data', 'app', v2, 'src', 'main.mjs')) && !existsSync(path.join(base, 'data', 'app', v2, 'test')));
   // 켜지지 않는 판 → 쓰던 판으로 돌아오고 다시 받지 않는다

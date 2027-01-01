@@ -40,8 +40,8 @@ export async function run(info) {
     chromeBin: process.env.CHROME_BIN,
     // Dusk Atelier 안내·설치 버튼(PARLOR_DUSK=0이면 끔)
     dusk: process.env.PARLOR_DUSK === '0' ? null : { url: process.env.PARLOR_DUSK_URL || 'https://github.com/Pyser08/Dusk-Atelier/releases/latest/download/dusk_atelier.js' },
-    // 아무도 안 쓴 지 몇 분이 지나면 리스 화면을 닫아 메모리를 돌려줄지. 0이면 닫지 않는다
-    sleep: (process.env.PARLOR_SLEEP ? Math.max(0, Number(process.env.PARLOR_SLEEP)) || 0 : 10) * 60000,
+    // UI 창에서 '쉴 때 메모리 비우기'를 켰을 때, 아무도 안 쓴 지 몇 분이 지나면 리스 화면을 닫을지
+    sleep: Math.max(0, Number(process.env.PARLOR_SLEEP) || 10) * 60000,
     userDataDir: process.env.PARLOR_PROFILE || fileURLToPath(new URL('../.parlor-profile', import.meta.url)),
   };
 
